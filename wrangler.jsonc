@@ -2,7 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "ride-the-wind",
   // Server code is limited to /api/* (the Google token endpoint for Drive
-  // backup). See the run_worker_first comment below.
+  // backup, and the anonymous usage counts). See the run_worker_first comment below.
   "main": "worker/index.js",
   "compatibility_date": "2026-06-19",
   "observability": {

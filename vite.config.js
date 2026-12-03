@@ -1,6 +1,7 @@
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import { handleTokenRequest } from "./src/lib/googleToken.js";
+import { handleUsageRequest } from "./src/lib/usageReport.js";
 
 // Serves /api/google-token on the dev server with the same handler the
 // Cloudflare Worker uses (worker/index.js), so Drive sign-in works under
@@ -21,6 +22,24 @@ function devTokenEndpoint(secret) {
           body: req.method === "GET" || req.method === "HEAD" ? undefined : body,
         });
         const response = await handleTokenRequest(request, { clientSecret: secret, fetch });
+        res.statusCode = response.status;
+        response.headers.forEach((value, key) => res.setHeader(key, value));
+        res.end(await response.text());
+      });
+      // /api/usage with the Worker's own checks but no database: a batch is
+      // validated, logged to the terminal and dropped, so local use never
+      // adds to the real counts.
+      server.middlewares.use("/api/usage", async (req, res) => {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const body = Buffer.concat(chunks).toString();
+        const request = new Request(`http://${req.headers.host}${req.originalUrl}`, {
+          method: req.method,
+          headers: req.headers,
+          body: req.method === "GET" || req.method === "HEAD" ? undefined : body,
+        });
+        const response = await handleUsageRequest(request, { db: undefined, country: "XX" });
+        console.log(`[usage] ${response.status} ${body}`);
         res.statusCode = response.status;
         response.headers.forEach((value, key) => res.setHeader(key, value));
         res.end(await response.text());

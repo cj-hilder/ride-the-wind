@@ -19,12 +19,12 @@
 <body>
 <main>
 <h1>Privacy Policy</h1>
-<p class="meta">Ride the Wind · Effective 25 November 2026</p>
+<p class="meta">Ride the Wind · Effective 3 December 2026</p>
 
 <p>Ride the Wind is a wind-aware bike commute app made by Chris Hilder. This policy explains what data
 the app handles and where that data goes. In short: your data stays on your phone, unless you choose to
-back it up to your own Google Drive. There are no accounts, no analytics, no advertising, and nothing is
-sold or shared.</p>
+back it up to your own Google Drive. There are no accounts, no advertising, and nothing is sold or shared. The only usage
+information collected is a few anonymous weekly counts, which you can turn off.</p>
 
 <h2>Data stored on your device</h2>
 <p>Everything you create in Ride the Wind is stored only in your browser's storage on your device. That
@@ -48,6 +48,18 @@ Open-Meteo the coordinates of a few points along each of your routes (and, while
 of where you are). Open-Meteo receives these with your IP address, as any web service does. No account,
 name or other identifier is sent. Open-Meteo's own
 <a href="https://open-meteo.com/en/terms">terms and privacy policy</a> apply to those requests.</p>
+
+<h2>Anonymous usage counts</h2>
+<p>To see how many people use Ride the Wind, and where, the app sends Ride the Wind's server two
+numbers: that it was used this week (sent at most once a week), and how many weather forecasts it
+fetched. Nothing else is sent: no ID of any kind, and no location, route, ride or account
+information.</p>
+<p>The server adds these numbers to a running total for the week and for the country the request comes
+from. Cloudflare works out the country from your connection; the app doesn't send it. The server keeps
+only those weekly totals per country. It does not store your IP address, the time of the request, or
+anything that could tell one user from another.</p>
+<p>You can turn this off in Settings, under "Share anonymous usage counts". Counts that haven't been
+sent yet are then discarded.</p>
 
 <h2>Google Drive backup (optional)</h2>
 <p>If you connect a Google account, Ride the Wind backs up your app data to that account's Google Drive.</p>
@@ -90,7 +102,7 @@ Ride the Wind does not use these logs to identify or track you.</p>
 <p>Questions about this policy: <a href="mailto:chris@hilderbuild.com">chris@hilderbuild.com</a></p>
 <p>Under the New Zealand Privacy Act 2020 you can ask for access to, or correction of, personal
 information held about you. Ride the Wind holds none outside your own device and your own Google Drive,
-both of which you control directly.</p>
+both of which you control directly. The anonymous usage totals are not personal information.</p>
 
 <p class="meta"><a href="/terms.html">Terms of Service</a> · <a href="/">Open Ride the Wind</a></p>
 </main>

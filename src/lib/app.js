@@ -34,6 +34,7 @@ import {
   RateLimitError,
 } from "./windModel.js";
 import { pruneUsage, allowanceSummary } from "./allowance.js";
+import { createUsageReporter } from "./usageReport.js";
 import * as learning from "./learning.js";
 import {
   evaluateAlert,
@@ -103,6 +104,14 @@ export function createAppController(deps = {}) {
 
   const now = deps.now || (() => Date.now());
 
+  // ----- Anonymous usage counts ------------------------------------------
+  // Weekly active installs and successful Open-Meteo requests, sent to
+  // /api/usage with no identifier (see usageReport.js). Only the real app
+  // turns this on (deps.usageReporting); tests leave it off. deps.usageReporter
+  // injects one directly.
+  const usageReporter = deps.usageReporter ||
+    (deps.usageReporting ? createUsageReporter({ store, now }) : null);
+
   // ----- Open-Meteo allowance ---------------------------------------------
   // Every response's X-RateLimit headers feed a usage tally (see allowance.js);
   // a 429 blocks ALL Open-Meteo requests until the reported reset, and callers
@@ -137,11 +146,13 @@ export function createAppController(deps = {}) {
   }
   // Wrap a fetcher: refuse immediately while blocked (spending nothing), report
   // usage, and record a 429's block. deps fetchers (tests) get the same guard.
-  function guarded(fetcher) {
+  function guarded(fetcher, kind) {
     return async (lat, lon) => {
       if (now() < rateLimitedUntil) throw rateLimitedError();
       try {
-        return await fetcher(lat, lon, { onUsage: noteUsage });
+        const result = await fetcher(lat, lon, { onUsage: noteUsage });
+        if (usageReporter) usageReporter.noteFetch(kind).catch(() => {});
+        return result;
       } catch (e) {
         noteRateLimited(e);
         throw e;
@@ -151,13 +162,13 @@ export function createAppController(deps = {}) {
 
   const fetchForecastFor = guarded(
     deps.fetchForecastFor ||
-    (async (lat, lon, o) => realFetchForecast(lat, lon, o))); // returns parsed series
+    (async (lat, lon, o) => realFetchForecast(lat, lon, o)), "forecast"); // returns parsed series
 
   // Optional ensemble fetcher → per-member wind series. Defaults to Open-Meteo
   // ensemble; if it throws, the range falls back to the deterministic method.
   const fetchEnsembleFor = guarded(
     deps.fetchEnsembleFor ||
-    (async (lat, lon, o) => realFetchEnsemble(lat, lon, o)));
+    (async (lat, lon, o) => realFetchEnsemble(lat, lon, o)), "ensemble");
 
   // Saved forecasts used in place of a fresh one (allowance used up, offline),
   // keyed by station → the copy's fetch time; cleared when a fresh one lands.
@@ -2233,6 +2244,7 @@ export function createAppController(deps = {}) {
    * ---------------------------------------------------------------- */
 
   async function start() {
+    if (usageReporter) usageReporter.noteActive().catch(() => {});
     await requestPersistence();
   }
 
@@ -2296,6 +2308,7 @@ export function createAppController(deps = {}) {
     start,
     exportAll, importAll, requestPersistence,
     stationSeriesFor,
+    usage: usageReporter,
   };
 }
 

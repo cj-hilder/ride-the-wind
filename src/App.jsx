@@ -243,7 +243,9 @@ function phoneTimezoneHint(routeLon) {
 
 export default function App() {
   const controllerRef = useRef(null);
-  if (!controllerRef.current) controllerRef.current = createAppController();
+  // usageReporting: anonymous weekly counts to /api/usage (usageReport.js);
+  // the rider can turn it off in Settings.
+  if (!controllerRef.current) controllerRef.current = createAppController({ usageReporting: true });
   const controller = controllerRef.current;
   // Google Drive backup: one scheduler for the whole app, so automatic
   // backups run whatever screen is showing.
@@ -391,6 +393,18 @@ export default function App() {
     }).catch(() => {});
     return () => { cancelled = true; };
   }, [controller]);
+  // Anonymous usage counts: on unless the rider turned them off.
+  const [usageSharing, setUsageSharing] = useState(true);
+  useEffect(() => {
+    let cancelled = false;
+    controller.usage?.isEnabled().then((v) => { if (!cancelled) setUsageSharing(v); });
+    return () => { cancelled = true; };
+  }, [controller]);
+  const changeUsageSharing = useCallback(async (v) => {
+    setUsageSharing(v);
+    await controller.usage?.setEnabled(v);
+  }, [controller]);
+
   const changeSpeedoDamping = useCallback(async (v) => {
     const step = speedoDampingStep(v);
     setSpeedoDamping(step);
@@ -678,7 +692,7 @@ export default function App() {
           </div>
         </div>
       )}
-      {showSettings && <SettingsPanel units={displayUnits} onChange={changeUnits} cruiseSpeedKmh={cruiseSpeedKmh} onChangeCruiseSpeed={changeCruiseSpeed} conservatism={conservatism} onChangeConservatism={changeConservatism} speedoDamping={speedoDamping} onChangeSpeedoDamping={changeSpeedoDamping} onClose={() => setShowSettings(false)} />}
+      {showSettings && <SettingsPanel units={displayUnits} onChange={changeUnits} cruiseSpeedKmh={cruiseSpeedKmh} onChangeCruiseSpeed={changeCruiseSpeed} conservatism={conservatism} onChangeConservatism={changeConservatism} speedoDamping={speedoDamping} onChangeSpeedoDamping={changeSpeedoDamping} usageSharing={usageSharing} onChangeUsageSharing={controller.usage ? changeUsageSharing : null} onClose={() => setShowSettings(false)} />}
       {quitAsk && (
         <div
           // While the hint is up the guard is disarmed, so this overlay — which
@@ -1516,7 +1530,7 @@ function useRangeGesture(onCommit, onRevert) {
   };
 }
 
-function SettingsPanel({ units, onChange, cruiseSpeedKmh, onChangeCruiseSpeed, conservatism, onChangeConservatism, speedoDamping = SPEEDO_DAMPING_DEFAULT, onChangeSpeedoDamping, onClose }) {
+function SettingsPanel({ units, onChange, cruiseSpeedKmh, onChangeCruiseSpeed, conservatism, onChangeConservatism, speedoDamping = SPEEDO_DAMPING_DEFAULT, onChangeSpeedoDamping, usageSharing = true, onChangeUsageSharing, onClose }) {
   const u = { ...DEFAULT_UNITS, ...(units || {}) };
   const set = (key, value) => onChange({ ...u, [key]: value });
 
@@ -1684,6 +1698,19 @@ function SettingsPanel({ units, onChange, cruiseSpeedKmh, onChangeCruiseSpeed, c
           <span style={label}>Decimal separator</span>
           <Segmented value={u.decimal} onChange={(v) => set("decimal", v)} options={[["dot", "1.5"], ["comma", "1,5"]]} />
         </div>
+
+        {onChangeUsageSharing && (<>
+          <div style={{ borderTop: "1px solid rgba(255,255,255,0.12)", margin: "8px 0 18px" }} />
+          {/* Anonymous usage counts — see usageReport.js and privacy.html */}
+          <label style={{ display: "flex", alignItems: "center", gap: 12, cursor: "pointer" }}>
+            <input type="checkbox" checked={usageSharing} onChange={(e) => onChangeUsageSharing(e.target.checked)}
+              style={{ width: 20, height: 20, accentColor: "#e0a45e", flexShrink: 0 }} />
+            <span style={{ fontSize: 13.5, color: "rgba(255,255,255,0.8)", fontWeight: 600 }}>Share anonymous usage counts</span>
+          </label>
+          <div style={{ fontSize: 12.5, color: "rgba(255,255,255,0.55)", marginTop: 8, lineHeight: 1.5 }}>
+            Helps show how many people use Ride the Wind. The app sends two numbers: that it was used this week, and how many forecasts it fetched. They're kept only as weekly totals per country. No ID, location, route or other personal data is sent or stored. <a href="/privacy.html" target="_blank" rel="noopener" style={{ color: "rgba(255,255,255,0.75)" }}>Privacy policy</a>
+          </div>
+        </>)}
       </div>
 
       <div style={{ padding: "12px 24px calc(16px + env(safe-area-inset-bottom))", borderTop: "1px solid rgba(255,255,255,0.1)" }}>
