@@ -23,7 +23,7 @@ import { solarTimes } from "./lib/solar.js";
 import {
   speedToAngle, polarPoint, clockAngles, arrivalBezel, expectedArrivalMs,
   emaStep, routePolyline, projectToRoute,
-  needleTauMs, needleTauMsFromSpeedAcc, needleTauMsDoppler, newAccBaseline, accBaselinePush, accBaseline, recordedSpeedKmh, speedoTauScale, speedoResponseStep, speedoSettleSec, SPEEDO_RESPONSE_DEFAULT, SPEEDO_RESPONSE_SCALES, SPEEDO_RESPONSE_LABELS, clampNeedleAccel, PACE_EMA_TAU_MS, PACE_MOVING_MIN_MPS, SPEED_SANE_MAX_MPS, GPS_ACCURACY_GATE_M, GPS_ACCURACY_HARD_M, newGpsWarmup, gpsWarmupStep, NEEDLE_MAX_DT_MS, SPEEDO_MAX_KMH,
+  needleTauMs, needleTauMsFromSpeedAcc, needleTauMsDoppler, newAccBaseline, accBaselinePush, accBaseline, recordedSpeedKmh, speedoTauScale, speedoDampingStep, loadSpeedoDamping, SPEEDO_DAMPING_DEFAULT, SPEEDO_DAMPING_STOPS, clampNeedleAccel, PACE_EMA_TAU_MS, PACE_MOVING_MIN_MPS, SPEED_SANE_MAX_MPS, GPS_ACCURACY_GATE_M, GPS_ACCURACY_HARD_M, newGpsWarmup, gpsWarmupStep, NEEDLE_MAX_DT_MS, SPEEDO_MAX_KMH,
 } from "./lib/rideReadout.js";
 import HelpPanel from "./HelpPanel.jsx";
 import { setFormatSettings, DEFAULT_UNITS, formatTemperature, formatTimeOfDay, formatElapsed, formatRideSpeed, formatWindSpeed, formatDistance, formatDistanceAdaptive, formatRainfall, formatClockString, formatElevation, exampleWindLabel, canonicalKmhToRideSpeed, rideSpeedToCanonicalKmh, rideSpeedUnitLabel, defaultCruiseSpeedKmh, formatDisplayNumber } from "./lib/format.js";
@@ -381,20 +381,20 @@ export default function App() {
     setForecastGen((g) => g + 1); // after persist, so the Home recompute reads the new value
   }, [controller]);
 
-  // Speedo response — device-level needle damping (Quick → Smooth), stored as a
-  // step index. Read by each ride at start (loadSpeedoScale).
-  const [speedoResponse, setSpeedoResponse] = useState(SPEEDO_RESPONSE_DEFAULT);
+  // Speedo damping — device-level needle damping, stops 0–10, stored as the
+  // stop number. Read by each ride at start (loadSpeedoScale).
+  const [speedoDamping, setSpeedoDamping] = useState(SPEEDO_DAMPING_DEFAULT);
   useEffect(() => {
     let cancelled = false;
-    controller.store.getSetting("speedoResponse", SPEEDO_RESPONSE_DEFAULT).then((v) => {
-      if (!cancelled) setSpeedoResponse(speedoResponseStep(v));
-    });
+    loadSpeedoDamping(controller.store).then((v) => {
+      if (!cancelled) setSpeedoDamping(v);
+    }).catch(() => {});
     return () => { cancelled = true; };
   }, [controller]);
-  const changeSpeedoResponse = useCallback(async (v) => {
-    const step = speedoResponseStep(v);
-    setSpeedoResponse(step);
-    await controller.store.setSetting("speedoResponse", step);
+  const changeSpeedoDamping = useCallback(async (v) => {
+    const step = speedoDampingStep(v);
+    setSpeedoDamping(step);
+    await controller.store.setSetting("speedoDamping", step);
   }, [controller]);
 
   const acceptHelp = useCallback(async () => {
@@ -678,7 +678,7 @@ export default function App() {
           </div>
         </div>
       )}
-      {showSettings && <SettingsPanel units={displayUnits} onChange={changeUnits} cruiseSpeedKmh={cruiseSpeedKmh} onChangeCruiseSpeed={changeCruiseSpeed} conservatism={conservatism} onChangeConservatism={changeConservatism} speedoResponse={speedoResponse} onChangeSpeedoResponse={changeSpeedoResponse} onClose={() => setShowSettings(false)} />}
+      {showSettings && <SettingsPanel units={displayUnits} onChange={changeUnits} cruiseSpeedKmh={cruiseSpeedKmh} onChangeCruiseSpeed={changeCruiseSpeed} conservatism={conservatism} onChangeConservatism={changeConservatism} speedoDamping={speedoDamping} onChangeSpeedoDamping={changeSpeedoDamping} onClose={() => setShowSettings(false)} />}
       {quitAsk && (
         <div
           // While the hint is up the guard is disarmed, so this overlay — which
@@ -1479,12 +1479,12 @@ function ModePill({ mode, onChange, disabled }) {
  * the top reflects the current (tentative) selection. Changes are applied live
  * via onChange (which persists + re-primes the format seam).
  * ========================================================================== */
-// Apply the user's Speedo response setting to the needle state for this ride.
+// Apply the user's Speedo damping setting to the needle state for this ride.
 // Async (settings live in IndexedDB): the default scale is used until it
 // resolves, which is well within GPS warm-up, so the needle never sees it.
 function loadSpeedoScale(controller, emaRef) {
   const em = emaRef.current;
-  controller.store.getSetting("speedoResponse", SPEEDO_RESPONSE_DEFAULT)
+  loadSpeedoDamping(controller.store)
     .then((v) => { if (emaRef.current === em) em.tauScale = speedoTauScale(v); })
     .catch(() => { /* keep default */ });
 }
@@ -1516,7 +1516,7 @@ function useRangeGesture(onCommit, onRevert) {
   };
 }
 
-function SettingsPanel({ units, onChange, cruiseSpeedKmh, onChangeCruiseSpeed, conservatism, onChangeConservatism, speedoResponse = SPEEDO_RESPONSE_DEFAULT, onChangeSpeedoResponse, onClose }) {
+function SettingsPanel({ units, onChange, cruiseSpeedKmh, onChangeCruiseSpeed, conservatism, onChangeConservatism, speedoDamping = SPEEDO_DAMPING_DEFAULT, onChangeSpeedoDamping, onClose }) {
   const u = { ...DEFAULT_UNITS, ...(units || {}) };
   const set = (key, value) => onChange({ ...u, [key]: value });
 
@@ -1526,10 +1526,10 @@ function SettingsPanel({ units, onChange, cruiseSpeedKmh, onChangeCruiseSpeed, c
   const [consLocal, setConsLocal] = useState(conservatism);
   useEffect(() => { setConsLocal(conservatism); }, [conservatism]);
   const consGesture = useRangeGesture((v) => onChangeConservatism(v), () => setConsLocal(conservatism));
-  // Speedo response: same local-mirror + scroll-safe commit pattern.
-  const [speedoLocal, setSpeedoLocal] = useState(speedoResponse);
-  useEffect(() => { setSpeedoLocal(speedoResponse); }, [speedoResponse]);
-  const speedoGesture = useRangeGesture((v) => onChangeSpeedoResponse?.(v), () => setSpeedoLocal(speedoResponse));
+  // Speedo damping: same local-mirror + scroll-safe commit pattern.
+  const [speedoLocal, setSpeedoLocal] = useState(speedoDamping);
+  useEffect(() => { setSpeedoLocal(speedoDamping); }, [speedoDamping]);
+  const speedoGesture = useRangeGesture((v) => onChangeSpeedoDamping?.(v), () => setSpeedoLocal(speedoDamping));
 
   // Cruising speed: stored canonical (km/h), shown/stepped in the ride-speed
   // unit in WHOLE units. Work in display units for the +/- logic, convert once
@@ -1615,22 +1615,33 @@ function SettingsPanel({ units, onChange, cruiseSpeedKmh, onChangeCruiseSpeed, c
 
         <div style={{ borderTop: "1px solid rgba(255,255,255,0.12)", margin: "0 0 18px" }} />
 
-        {/* Speedo response — device-level needle damping */}
+        {/* Speedo damping — device-level needle damping, stops 0–10 */}
         <div style={{ marginBottom: 18 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-            <span style={{ fontSize: 13.5, color: "rgba(255,255,255,0.8)", fontWeight: 600 }}>Speedo response</span>
-            <span style={{ fontFamily: "ui-monospace,monospace", fontSize: 14, color: "#e0a45e" }}>{SPEEDO_RESPONSE_LABELS[speedoLocal]}</span>
+            <span style={{ fontSize: 13.5, color: "rgba(255,255,255,0.8)", fontWeight: 600 }}>Speedo damping</span>
+            <span style={{ fontFamily: "ui-monospace,monospace", fontSize: 14, color: "#e0a45e" }}>{speedoLocal}</span>
           </div>
-          <input type="range" min={0} max={SPEEDO_RESPONSE_SCALES.length - 1} step={1} value={speedoLocal}
+          <input type="range" min={0} max={SPEEDO_DAMPING_STOPS - 1} step={1} value={speedoLocal}
             onChange={(e) => setSpeedoLocal(Number(e.target.value))}
             {...speedoGesture}
-            aria-label="Speedo response, quick to smooth"
+            aria-label="Speedo damping, 0 to 10"
             style={{ width: "100%", accentColor: "#e0a45e" }} />
-          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, color: "rgba(255,255,255,0.45)", marginTop: 2 }}>
-            <span>Quick</span><span>Smooth</span>
+          {/* One label per stop, under the thumb positions. Each label is a
+              fixed-width box spread edge to edge, so its centre lines up with
+              the thumb's centre (which is inset by half a thumb from each end).
+              The default stop is larger and bolder. */}
+          <div aria-hidden="true" style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginTop: 2 }}>
+            {Array.from({ length: SPEEDO_DAMPING_STOPS }, (_, i) => (
+              <span key={i} style={{
+                width: 16, textAlign: "center",
+                fontSize: i === SPEEDO_DAMPING_DEFAULT ? 14 : 11.5,
+                fontWeight: i === SPEEDO_DAMPING_DEFAULT ? 700 : 400,
+                color: i === SPEEDO_DAMPING_DEFAULT ? "rgba(255,255,255,0.8)" : "rgba(255,255,255,0.45)",
+              }}>{i}</span>
+            ))}
           </div>
           <div style={{ fontSize: 12.5, color: "rgba(255,255,255,0.55)", marginTop: 6, lineHeight: 1.5 }}>
-            How quickly the speedometer needle follows your speed. Quicker settings react faster but wobble more; smoother settings are steadier but lag behind changes. The needle settles in about {formatDisplayNumber(Math.round(speedoSettleSec(speedoLocal) * 10) / 10)} s with a good GPS signal, and more slowly when the signal is weak. The best setting depends on your phone's GPS, so try a ride or two and adjust.
+            A GPS speedo requires quite a lot of damping, otherwise it will jump around from one fix to another. The optimal amount of damping will change from phone to phone. The default value of 5 is usually a good balance between responsiveness and steadiness. Adjust to find the smallest number where the speedo needle doesn't jump around.
           </div>
         </div>
 
@@ -2636,7 +2647,7 @@ function RouteRecorder({ controller, onCancel, onRecorded, resumeSession, onResu
   const begin = async (resume = null) => {
     setState("recording"); setElapsed(resumedElapsedSec(resume)); setPaused(false); setGpsError(null);
     setLive({ distanceM: 0, speedKmh: 0, avgKmh: 0, initialising: true, initPct: null, initCoarse: false });
-    emaRef.current = { speedMps: 0, lastFixT: null, lastAccM: null, lastSpeedAccM: null, warmed: false, warmDistM: 0, warmSec: null, gw: newGpsWarmup(), accBase: newAccBaseline(), tauScale: speedoTauScale(SPEEDO_RESPONSE_DEFAULT) };
+    emaRef.current = { speedMps: 0, lastFixT: null, lastAccM: null, lastSpeedAccM: null, warmed: false, warmDistM: 0, warmSec: null, gw: newGpsWarmup(), accBase: newAccBaseline(), tauScale: speedoTauScale(SPEEDO_DAMPING_DEFAULT) };
     loadSpeedoScale(controller, emaRef);
     acquireWake();
     const handle = await controller.recordRoute({
@@ -3349,7 +3360,7 @@ function Capture({ controller, route, onDone, onRecordingChange, resumeSession, 
       moveDistM: 0, moveSec: 0, lastSpeedAccM: null,
       lastFixT: null, lastAlongM: null, lastAccM: null,
       polyline: routePolyline(route),
-      tauScale: speedoTauScale(SPEEDO_RESPONSE_DEFAULT),
+      tauScale: speedoTauScale(SPEEDO_DAMPING_DEFAULT),
     };
     loadSpeedoScale(controller, emaRef);
     setExpectLine(null);
@@ -3429,7 +3440,7 @@ function Capture({ controller, route, onDone, onRecordingChange, resumeSession, 
           // Both paths share the SAME filter: sane-max, acceleration clamp, and a
           // dt-capped adaptive-τ EMA. τ is driven by the source-appropriate
           // accuracy — VELOCITY accuracy (coords.speedAccuracy) for Doppler,
-          // POSITION accuracy for differencing — and scaled by the user's Speedo response setting (em.tauScale)
+          // POSITION accuracy for differencing — and scaled by the user's Speedo damping setting (em.tauScale)
           // (1.20: the road-tested balance of responsiveness vs damping).
           const needleUsable = accuracyM == null || accuracyM <= GPS_ACCURACY_HARD_M;
           const useDoppler = gpsSpeedMps != null && gpsSpeedMps >= 0;

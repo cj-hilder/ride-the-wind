@@ -6,7 +6,7 @@ import {
   newGpsWarmup, gpsWarmupStep, recordedSpeedKmh,
   needleTauMsDoppler, newAccBaseline, accBaselinePush, NEEDLE_DOPPLER_TAU_MAX_MS, NEEDLE_DOPPLER_DEADBAND,
   clampNeedleAccel, NEEDLE_MAX_ACCEL_MPS2, NEEDLE_MAX_DECEL_MPS2, NEEDLE_TAU_SCALE,
-  speedoTauScale, speedoResponseStep, speedoSettleSec, SPEEDO_RESPONSE_DEFAULT, SPEEDO_RESPONSE_SCALES, SPEEDO_RESPONSE_LABELS,
+  speedoTauScale, speedoDampingStep, speedoDampingFromLegacy, loadSpeedoDamping, SPEEDO_DAMPING_DEFAULT, SPEEDO_DAMPING_SCALES, SPEEDO_DAMPING_STOPS,
 } from './src/lib/rideReadout.js';
 
 let pass = 0, fail = 0;
@@ -291,16 +291,22 @@ console.log('\nclampNeedleAccel (asymmetric):');
   ok('scales with dt', near(clampNeedleAccel(5, 15, 2000), 5 + 2 * NEEDLE_MAX_ACCEL_MPS2));
 }
 
-console.log('\nspeedo response setting:');
+console.log('\nspeedo damping setting:');
 {
-  ok('default step keeps previous behaviour', speedoTauScale(SPEEDO_RESPONSE_DEFAULT) === NEEDLE_TAU_SCALE);
-  ok('labels match steps', SPEEDO_RESPONSE_LABELS.length === SPEEDO_RESPONSE_SCALES.length);
-  ok('steps run quick → smooth', SPEEDO_RESPONSE_SCALES.every((v, i, a) => i === 0 || v > a[i - 1]));
-  ok('missing setting → default', speedoResponseStep(undefined) === SPEEDO_RESPONSE_DEFAULT && speedoResponseStep(null) === SPEEDO_RESPONSE_DEFAULT);
-  ok('out-of-range / garbage → default', speedoResponseStep(9) === SPEEDO_RESPONSE_DEFAULT && speedoResponseStep(-1) === SPEEDO_RESPONSE_DEFAULT && speedoResponseStep('x') === SPEEDO_RESPONSE_DEFAULT);
-  ok('string from slider accepted', speedoResponseStep('0') === 0 && speedoTauScale('4') === SPEEDO_RESPONSE_SCALES[4]);
-  ok('settle readout: Balanced ≈ 3 s', near(speedoSettleSec(SPEEDO_RESPONSE_DEFAULT), 3));
-  ok('settle readout: Quick ≈ 1 s', near(speedoSettleSec(0), 1));
+  ok('11 stops, 0–10', SPEEDO_DAMPING_STOPS === 11 && SPEEDO_DAMPING_SCALES.length === 11);
+  ok('default is the middle stop (5)', SPEEDO_DAMPING_DEFAULT === 5);
+  ok('default stop keeps previous behaviour', speedoTauScale(SPEEDO_DAMPING_DEFAULT) === NEEDLE_TAU_SCALE);
+  ok('range unchanged: 0.4 … 2.0', SPEEDO_DAMPING_SCALES[0] === 0.4 && SPEEDO_DAMPING_SCALES[10] === 2.0);
+  ok('evenly spaced, increasing', SPEEDO_DAMPING_SCALES.every((v, i, a) => i === 0 || near(v - a[i - 1], 0.16, 1e-9)));
+  ok('missing setting → default', speedoDampingStep(undefined) === 5 && speedoDampingStep(null) === 5);
+  ok('out-of-range / garbage → default', speedoDampingStep(11) === 5 && speedoDampingStep(-1) === 5 && speedoDampingStep('x') === 5);
+  ok('string from slider accepted', speedoDampingStep('0') === 0 && speedoTauScale('10') === 2.0);
+  ok('legacy stops map to nearest damping', [0, 1, 2, 3, 4].map(speedoDampingFromLegacy).join() === '0,2,5,7,10');
+  ok('legacy garbage → null', speedoDampingFromLegacy(null) === null && speedoDampingFromLegacy(7) === null);
+  const store = (o) => ({ getSetting: async (k, d) => (k in o ? o[k] : d) });
+  ok('load: new setting wins', await loadSpeedoDamping(store({ speedoDamping: 8, speedoResponse: 0 })) === 8);
+  ok('load: falls back to legacy setting', await loadSpeedoDamping(store({ speedoResponse: 4 })) === 10);
+  ok('load: nothing saved → default', await loadSpeedoDamping(store({})) === 5);
 }
 
 console.log('\nrecordedSpeedKmh:');

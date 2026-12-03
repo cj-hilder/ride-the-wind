@@ -48,30 +48,52 @@ export function clampNeedleAccel(prevMps, instMps, dtMs) {
   return Math.max(prevMps - NEEDLE_MAX_DECEL_MPS2 * s, Math.min(prevMps + NEEDLE_MAX_ACCEL_MPS2 * s, instMps));
 }
 
-// ── Speedo response (user setting) ──────────────────────────────────────────
-// Users choose how damped the needle is, Quick → Smooth. Each step is a
-// multiplier on the whole adaptive τ curve (replacing the fixed
-// NEEDLE_TAU_SCALE), so the needle still slows on degraded fixes — just
-// proportionally. Stored as a step index; the default step is NEEDLE_TAU_SCALE.
-export const SPEEDO_RESPONSE_SCALES = [0.4, 0.7, NEEDLE_TAU_SCALE, 1.6, 2.0];
-export const SPEEDO_RESPONSE_LABELS = ["Quick", "Brisk", "Balanced", "Steady", "Smooth"];
-export const SPEEDO_RESPONSE_DEFAULT = 2;
+// ── Speedo damping (user setting) ───────────────────────────────────────────
+// Users choose how damped the needle is, on a 0–10 scale. The numbers are only
+// labels: each stop is a multiplier on the whole adaptive τ curve (replacing
+// the fixed NEEDLE_TAU_SCALE), evenly spaced from 0.4 to 2.0, so the needle
+// still slows on degraded fixes — just proportionally. Stored (setting
+// "speedoDamping") as the stop number; the default, 5, is NEEDLE_TAU_SCALE.
+export const SPEEDO_DAMPING_MIN_SCALE = 0.4;
+export const SPEEDO_DAMPING_MAX_SCALE = 2.0;
+export const SPEEDO_DAMPING_STOPS = 11; // 0 … 10
+export const SPEEDO_DAMPING_SCALES = Array.from({ length: SPEEDO_DAMPING_STOPS }, (_, i) =>
+  Math.round((SPEEDO_DAMPING_MIN_SCALE + (i * (SPEEDO_DAMPING_MAX_SCALE - SPEEDO_DAMPING_MIN_SCALE)) / (SPEEDO_DAMPING_STOPS - 1)) * 100) / 100);
+export const SPEEDO_DAMPING_DEFAULT = 5;
 
-/** Clamp a stored step to a valid index (bad/missing → default). */
-export function speedoResponseStep(v) {
-  if (v == null || v === "") return SPEEDO_RESPONSE_DEFAULT;
+/** Clamp a stored stop to a valid one (bad/missing → default). */
+export function speedoDampingStep(v) {
+  if (v == null || v === "") return SPEEDO_DAMPING_DEFAULT;
   const n = Math.round(Number(v));
-  return Number.isFinite(n) && n >= 0 && n < SPEEDO_RESPONSE_SCALES.length ? n : SPEEDO_RESPONSE_DEFAULT;
+  return Number.isFinite(n) && n >= 0 && n < SPEEDO_DAMPING_STOPS ? n : SPEEDO_DAMPING_DEFAULT;
 }
 
-/** τ multiplier for a stored speedo-response step. */
+/** τ multiplier for a stored speedo-damping stop. */
 export function speedoTauScale(step) {
-  return SPEEDO_RESPONSE_SCALES[speedoResponseStep(step)];
+  return SPEEDO_DAMPING_SCALES[speedoDampingStep(step)];
 }
 
-/** Settling time (s, one τ) at good signal for a step — for the Settings readout. */
-export function speedoSettleSec(step) {
-  return (NEEDLE_TAU_MIN_MS * speedoTauScale(step)) / 1000;
+// The earlier 5-stop "Speedo response" setting (setting "speedoResponse",
+// stops 0–4 = Quick … Smooth). Mapped to the nearest damping stop so a rider's
+// chosen damping survives the change.
+const LEGACY_SPEEDO_RESPONSE_SCALES = [0.4, 0.7, 1.2, 1.6, 2.0];
+export function speedoDampingFromLegacy(v) {
+  if (v == null || v === "") return null;
+  const n = Math.round(Number(v));
+  if (!(Number.isFinite(n) && n >= 0 && n < LEGACY_SPEEDO_RESPONSE_SCALES.length)) return null;
+  const scale = LEGACY_SPEEDO_RESPONSE_SCALES[n];
+  let best = 0;
+  SPEEDO_DAMPING_SCALES.forEach((x, i) => { if (Math.abs(x - scale) < Math.abs(SPEEDO_DAMPING_SCALES[best] - scale) - 1e-9) best = i; });
+  return best;
+}
+
+/** The saved speedo-damping stop from a settings store (getSetting), falling
+ *  back to the legacy speedoResponse setting, then the default. */
+export async function loadSpeedoDamping(store) {
+  const v = await store.getSetting("speedoDamping", null);
+  if (v != null) return speedoDampingStep(v);
+  const legacy = speedoDampingFromLegacy(await store.getSetting("speedoResponse", null));
+  return legacy ?? SPEEDO_DAMPING_DEFAULT;
 }
 
 /**
