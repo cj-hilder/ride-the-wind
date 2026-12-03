@@ -17,6 +17,16 @@
     // with a 200.
     "run_worker_first": ["/api/*"]
   },
+  // Anonymous weekly usage counts (src/lib/usageReport.js). The Worker
+  // creates the usage_weekly table itself on first use.
+  "d1_databases": [
+    {
+      "binding": "USAGE_DB",
+      "database_name": "ride-the-wind-usage",
+      "database_id": "c2e0fa10-2774-4dbb-9d9a-a6750f1291fc",
+      "migrations_dir": "migrations"
+    }
+  ],
   "compatibility_flags": [
     "nodejs_compat"
   ]
