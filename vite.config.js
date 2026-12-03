@@ -1,7 +1,7 @@
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import { handleTokenRequest } from "./src/lib/googleToken.js";
-import { handleUsageRequest } from "./src/lib/usageReport.js";
+import { handleUsageRequest, handleStatsRequest } from "./src/lib/usageReport.js";
 
 // Serves /api/google-token on the dev server with the same handler the
 // Cloudflare Worker uses (worker/index.js), so Drive sign-in works under
@@ -40,6 +40,14 @@ function devTokenEndpoint(secret) {
         });
         const response = await handleUsageRequest(request, { db: undefined, country: "XX" });
         console.log(`[usage] ${response.status} ${body}`);
+        res.statusCode = response.status;
+        response.headers.forEach((value, key) => res.setHeader(key, value));
+        res.end(await response.text());
+      });
+      // /api/stats with no database: always an empty list locally.
+      server.middlewares.use("/api/stats", async (req, res) => {
+        const request = new Request(`http://${req.headers.host}${req.originalUrl}`, { method: req.method });
+        const response = await handleStatsRequest(request, { db: undefined });
         res.statusCode = response.status;
         response.headers.forEach((value, key) => res.setHeader(key, value));
         res.end(await response.text());

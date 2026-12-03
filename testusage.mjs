@@ -3,7 +3,7 @@
 // a fake D1.
 import {
   isoWeek, weekStartMs, createUsageReporter, handleUsageRequest, parseUsageBody, normaliseCountry,
-  USAGE_PENDING_KEY, USAGE_ACTIVE_WEEK_KEY, USAGE_OFF_KEY, MAX_WEEKS_BACK,
+  handleStatsRequest, summariseUsage, USAGE_PENDING_KEY, USAGE_ACTIVE_WEEK_KEY, USAGE_OFF_KEY, MAX_WEEKS_BACK,
 } from './src/lib/usageReport.js';
 
 let pass = 0, fail = 0;
@@ -220,6 +220,43 @@ console.log('\nparseUsageBody — refuses junk:');
   ok('next week and oldest week accepted; all-zero entry skipped', !p.error && p.entries.length === 2, JSON.stringify(p));
   ok('extra fields are not passed on', parseUsageBody({ entries: [{ week: '2026-W49', active: 1, id: 'abc' }] }, T).entries[0].id === undefined);
   ok('country check', normaliseCountry('NZ') === 'NZ' && normaliseCountry('T1') === 'T1' && normaliseCountry('nz') === 'XX' && normaliseCountry('NZL') === 'XX');
+}
+
+console.log('\nstats:');
+{
+  const rows = [
+    { week: '2026-W48', country: 'NZ', active: 5, forecasts: 40, ensembles: 30 },
+    { week: '2026-W49', country: 'AU', active: 2, forecasts: 9, ensembles: 6 },
+    { week: '2026-W49', country: 'NZ', active: 7, forecasts: 50, ensembles: 41 },
+  ];
+  const s = summariseUsage(rows);
+  ok('newest week first', s[0].week === '2026-W49' && s[1].week === '2026-W48');
+  ok('week totals add up', s[0].active === 9 && s[0].forecasts === 59 && s[0].ensembles === 47);
+  ok('countries by users', s[0].countries[0].country === 'NZ' && s[0].countries[1].country === 'AU');
+  ok('week start included', s[0].start === Date.UTC(2026, 10, 30));
+
+  let bound;
+  const db = { prepare: (sql) => ({ bind: (...a) => { bound = { sql, a }; return { all: async () => ({ results: rows }) }; } }) };
+  const get = (q = '', method = 'GET') => new Request('https://ridethewind.nz/api/stats' + q, { method });
+  let res = await handleStatsRequest(get(), { db, now: T });
+  let b = await res.json();
+  ok('200 JSON, short public cache', res.status === 200 && /max-age=60/.test(res.headers.get('cache-control')));
+  ok('default 12 weeks back from this week', bound.a[0] === '2026-W38' && b.weeksRequested === 12, bound.a[0]);
+  ok('returns grouped weeks', b.weeks.length === 2 && b.currentWeek === '2026-W49' && b.configured === true);
+  await handleStatsRequest(get('?weeks=1'), { db, now: T });
+  ok('weeks=1 is just this week', bound.a[0] === '2026-W49');
+  await handleStatsRequest(get('?weeks=500'), { db, now: T });
+  ok('capped at 52 weeks', bound.a[0] === isoWeek(weekStartMs('2026-W49') - 51 * 7 * DAY));
+  await handleStatsRequest(get('?weeks=abc'), { db, now: T });
+  ok('junk weeks → default', bound.a[0] === '2026-W38');
+  res = await handleStatsRequest(get(), { db: undefined, now: T });
+  b = await res.json();
+  ok('no database → empty, not configured', b.weeks.length === 0 && b.configured === false);
+  const broken = { prepare: () => ({ bind: () => ({ all: async () => { throw new Error('no such table'); } }) }) };
+  b = await (await handleStatsRequest(get(), { db: broken, now: T })).json();
+  ok('no table yet → empty list', res.status === 200 && b.weeks.length === 0);
+  res = await handleStatsRequest(get('', 'POST'), { db, now: T });
+  ok('POST → 405', res.status === 405);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

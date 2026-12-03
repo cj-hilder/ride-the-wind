@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Ride the Wind — Usage</title>
+<!-- Public page of the anonymous weekly usage counts (src/lib/usageReport.js),
+     read from /api/stats. Standalone like privacy.html: no app code, no
+     dependencies. -->
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff; --fg: #1c1c1e; --muted: #6b6b70; --rule: #e2e2e6; --panel: #f6f6f8;
+    --accent: #c9802f; --accent-soft: rgba(201,128,47,0.16); --track: #ececf0;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #121214; --fg: #ececf0; --muted: #a0a0a8; --rule: #2c2c30; --panel: #1b1b1f;
+      --accent: #e0a45e; --accent-soft: rgba(224,164,94,0.18); --track: #26262b; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 46rem; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 1.6rem; margin: 0 0 4px; }
+  h2 { font-size: 1.05rem; margin: 32px 0 10px; }
+  .meta { color: var(--muted); margin: 0 0 20px; font-size: 0.92rem; }
+  a { color: inherit; }
+  .num { font-variant-numeric: tabular-nums; }
+
+  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .tile { background: var(--panel); border: 1px solid var(--rule); border-radius: 12px; padding: 12px 14px; min-width: 0; }
+  .tile .label { color: var(--muted); font-size: 0.8rem; }
+  .tile .value { font-size: 1.7rem; font-weight: 650; line-height: 1.2; margin-top: 2px; }
+  .tile .delta { color: var(--muted); font-size: 0.8rem; margin-top: 2px; }
+
+  .bar-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin: 32px 0 10px; }
+  .bar-head h2 { margin: 0; }
+  .seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 999px; padding: 2px; background: var(--panel); }
+  .seg button { border: 0; background: none; color: var(--muted); font: inherit; font-size: 0.85rem; padding: 4px 12px; border-radius: 999px; cursor: pointer; }
+  .seg button[aria-pressed="true"] { background: var(--accent); color: #1a1f3a; font-weight: 600; }
+
+  .chart { width: 100%; height: 190px; display: block; margin-bottom: 18px; }
+  .chart text { fill: var(--muted); font-size: 11px; }
+  .chart .bar { fill: var(--accent); opacity: 0.55; cursor: pointer; }
+  .chart .bar.sel { opacity: 1; }
+  .chart .grid { stroke: var(--rule); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+  th { text-align: right; color: var(--muted); font-weight: 500; font-size: 0.8rem; padding: 6px 8px; border-bottom: 1px solid var(--rule); }
+  td { text-align: right; padding: 8px; border-bottom: 1px solid var(--rule); }
+  th:first-child, td:first-child { text-align: left; padding-left: 0; }
+  th:last-child, td:last-child { padding-right: 0; }
+  tbody tr.week { cursor: pointer; }
+  tbody tr.week:hover td { background: var(--panel); }
+  tbody tr.sel td { background: var(--accent-soft); }
+  .share { display: inline-block; width: 64px; height: 6px; border-radius: 3px; background: var(--track); vertical-align: middle; margin-left: 8px; overflow: hidden; }
+  .share i { display: block; height: 100%; background: var(--accent); }
+  .partial { color: var(--muted); font-size: 0.78rem; }
+  .empty { background: var(--panel); border: 1px solid var(--rule); border-radius: 12px; padding: 20px; color: var(--muted); }
+  .notes { color: var(--muted); font-size: 0.85rem; margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--rule); }
+  .notes p { margin: 0 0 8px; }
+
+  @media (max-width: 480px) {
+    .tile .value { font-size: 1.35rem; }
+    .hide-sm { display: none; }
+    .share { width: 36px; }
+    .tile { padding: 10px 12px; }
+  }
+</style>
+</head>
+<body>
+<main>
+<h1>Ride the Wind usage</h1>
+<p class="meta" id="meta">Anonymous weekly totals · loading…</p>
+
+<div id="content"></div>
+
+<div class="notes">
+  <p><strong>Users</strong> are installs of the app that were opened in that week. Someone using two
+  devices counts twice; someone who clears the app's data counts again.</p>
+  <p><strong>Forecasts</strong> are successful forecast requests to Open-Meteo, one per forecast station
+  (a route usually has a few). A forecast reused from the app's 30-minute saved copy isn't counted.
+  <strong>Ensembles</strong> are the separate ensemble-forecast requests, counted the same way.</p>
+  <p>Weeks run Monday to Sunday (UTC). Country is where the connection comes from, as Cloudflare sees it.
+  No ID or personal data is collected — see the <a href="/privacy.html">privacy policy</a>.</p>
+  <p><a href="/">Open Ride the Wind</a></p>
+</div>
+</main>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const fmt = new Intl.NumberFormat("en-NZ");
+  const dayFmt = new Intl.DateTimeFormat("en-NZ", { day: "numeric", month: "short", timeZone: "UTC" });
+  let regionNames = null;
+  try { regionNames = new Intl.DisplayNames(["en"], { type: "region" }); } catch {}
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  function countryName(cc) {
+    if (cc === "XX") return "Unknown";
+    if (cc === "T1") return "Tor network";
+    try { return (regionNames && regionNames.of(cc)) || cc; } catch { return cc; }
+  }
+  function flag(cc) {
+    if (!/^[A-Z]{2}$/.test(cc) || cc === "XX") return "";
+    return String.fromCodePoint(...[...cc].map((c) => 0x1f1a5 + c.charCodeAt(0))) + " ";
+  }
+  const weekLabel = (w) => "Week of " + dayFmt.format(new Date(w.start));
+  const shortLabel = (w) => dayFmt.format(new Date(w.start));
+
+  // Every week in the range, oldest → newest, with zeros for weeks nobody reported.
+  function fillWeeks(data) {
+    const WEEK = 7 * 86400000;
+    // Monday of the current week from generatedAt (UTC).
+    const d = new Date(data.generatedAt);
+    const day = (d.getUTCDay() + 6) % 7;
+    const thisMonday = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - day);
+    const out = [];
+    for (let i = data.weeksRequested - 1; i >= 0; i--) {
+      const start = thisMonday - i * WEEK;
+      const hit = data.weeks.find((w) => w.start === start);
+      out.push(hit || { week: null, start, active: 0, forecasts: 0, ensembles: 0, countries: [] });
+    }
+    return out;
+  }
+
+  let state = { data: null, weeks: [], metric: "active", range: 12, selected: null };
+
+  async function load(range) {
+    $("meta").textContent = "Anonymous weekly totals · loading…";
+    try {
+      const res = await fetch("/api/stats?weeks=" + range, { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const data = await res.json();
+      state.data = data;
+      state.range = range;
+      state.weeks = fillWeeks(data);
+      state.selected = state.weeks.length - 1;
+      render();
+    } catch (e) {
+      $("meta").textContent = "Anonymous weekly totals";
+      $("content").innerHTML = '<div class="empty">Couldn’t load the stats just now. Try again in a minute.</div>';
+    }
+  }
+
+  function delta(now, prev) {
+    if (!prev) return "&nbsp;";
+    const d = now - prev;
+    if (d === 0) return "same as last week";
+    return (d > 0 ? "+" : "−") + fmt.format(Math.abs(d)) + " on last week";
+  }
+
+  function render() {
+    const { data, weeks } = state;
+    const updated = new Date(data.generatedAt).toLocaleString("en-NZ", { dateStyle: "medium", timeStyle: "short" });
+    $("meta").textContent = "Anonymous weekly totals · updated " + updated;
+
+    const total = weeks.reduce((a, w) => a + w.active + w.forecasts, 0);
+    if (!total) {
+      $("content").innerHTML = '<div class="empty">No usage counts yet' +
+        (data.configured ? "." : " — the counts database isn’t connected here.") + "</div>";
+      return;
+    }
+
+    const cur = weeks[weeks.length - 1], prev = weeks[weeks.length - 2];
+    const tiles = [
+      ["Users", cur.active, prev && prev.active],
+      ["Forecasts", cur.forecasts, prev && prev.forecasts],
+      ["Countries", cur.countries.length, prev && prev.countries.length],
+    ].map(([label, v, p]) => `<div class="tile"><div class="label">${label}</div>
+      <div class="value num">${fmt.format(v)}</div><div class="delta">${delta(v, p)}</div></div>`).join("");
+
+    const ranges = [12, 26, 52].map((r) => `<button type="button" data-range="${r}" aria-pressed="${r === state.range}">${r} wk</button>`).join("");
+    const metrics = [["active", "Users"], ["forecasts", "Forecasts"]].map(([k, l]) =>
+      `<button type="button" data-metric="${k}" aria-pressed="${k === state.metric}">${l}</button>`).join("");
+
+    $("content").innerHTML = `
+      <h2 style="margin-top:0">This week so far</h2>
+      <div class="tiles">${tiles}</div>
+      <div class="bar-head"><h2>By week</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><span class="seg">${metrics}</span><span class="seg">${ranges}</span></div>
+      </div>
+      ${chart()}
+      <table>
+        <thead><tr><th>Week</th><th>Users</th><th>Forecasts</th><th class="hide-sm">Ensembles</th><th>Countries</th></tr></thead>
+        <tbody>${weeks.map((w, i) => i).reverse().map((i) => {
+          const w = weeks[i];
+          return `<tr class="week${i === state.selected ? " sel" : ""}" data-i="${i}">
+            <td>${esc(shortLabel(w))}${i === weeks.length - 1 ? ' <span class="partial">so far</span>' : ""}</td>
+            <td class="num">${fmt.format(w.active)}</td><td class="num">${fmt.format(w.forecasts)}</td>
+            <td class="num hide-sm">${fmt.format(w.ensembles)}</td><td class="num">${w.countries.length}</td></tr>`;
+        }).join("")}</tbody>
+      </table>
+      ${countries()}`;
+  }
+
+  function chart() {
+    const { weeks, metric } = state;
+    // Drawn at the real width (no stretching), so text keeps its shape.
+    const W = Math.max(280, Math.round($("content").clientWidth) || 700), H = 190, top = 12, bottom = 22, left = 34, right = 4;
+    const max = Math.max(1, ...weeks.map((w) => w[metric]));
+    // A round axis top: 1, 2, 5 × 10^n.
+    const mag = Math.pow(10, Math.floor(Math.log10(max)));
+    const axisMax = [1, 2, 5, 10].map((m) => m * mag).find((v) => v >= max);
+    const plotW = W - left - right, plotH = H - top - bottom;
+    const slot = plotW / weeks.length, bw = Math.max(2, slot * 0.68);
+    const y = (v) => top + plotH - (v / axisMax) * plotH;
+    const every = Math.ceil(weeks.length / Math.max(3, Math.floor(plotW / 70)));
+    let s = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${metric === "active" ? "Users" : "Forecasts"} per week">`;
+    for (const f of [0, 0.5, 1]) {
+      const v = axisMax * f;
+      s += `<line class="grid" x1="${left}" x2="${W - right}" y1="${y(v)}" y2="${y(v)}" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
+      s += `<text x="${left - 6}" y="${y(v) + 4}" text-anchor="end">${fmt.format(v)}</text>`;
+    }
+    weeks.forEach((w, i) => {
+      const x = left + i * slot + (slot - bw) / 2, v = w[metric];
+      const h = Math.max(v ? 2 : 0, y(0) - y(v));
+      s += `<rect class="bar${i === state.selected ? " sel" : ""}" data-i="${i}" x="${x}" y="${y(0) - h}" width="${bw}" height="${h}" rx="2"><title>${esc(weekLabel(w))}: ${fmt.format(v)}</title></rect>`;
+      // Labels counted back from the newest week, which always has one; it is
+      // right-aligned so it can't run off the edge.
+      const last = i === weeks.length - 1;
+      if ((weeks.length - 1 - i) % every === 0) s += `<text x="${last ? x + bw : x + bw / 2}" y="${H - 6}" text-anchor="${last ? "end" : "middle"}">${esc(shortLabel(w))}</text>`;
+    });
+    return s + "</svg>";
+  }
+
+  function countries() {
+    const w = state.weeks[state.selected];
+    if (!w) return "";
+    const head = `<h2>Countries · ${esc(weekLabel(w))}${state.selected === state.weeks.length - 1 ? " (so far)" : ""}</h2>`;
+    if (!w.countries.length) return head + '<div class="empty">No usage that week.</div>';
+    const top = Math.max(1, ...w.countries.map((c) => c.active));
+    return head + `<table><thead><tr><th>Country</th><th>Users</th><th>Forecasts</th><th class="hide-sm">Ensembles</th></tr></thead><tbody>` +
+      w.countries.map((c) => `<tr><td>${flag(c.country)}${esc(countryName(c.country))}</td>
+        <td class="num">${fmt.format(c.active)}<span class="share"><i style="width:${(c.active / top) * 100}%"></i></span></td>
+        <td class="num">${fmt.format(c.forecasts)}</td><td class="num hide-sm">${fmt.format(c.ensembles)}</td></tr>`).join("") +
+      "</tbody></table>";
+  }
+
+  let resizeTimer;
+  addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => state.data && render(), 150); });
+
+  $("content").addEventListener("click", (e) => {
+    const t = e.target.closest("[data-range],[data-metric],[data-i]");
+    if (!t) return;
+    if (t.dataset.range) { load(Number(t.dataset.range)); return; }
+    if (t.dataset.metric) state.metric = t.dataset.metric;
+    if (t.dataset.i != null) state.selected = Number(t.dataset.i);
+    render();
+  });
+
+  load(12);
+})();
+</script>
+</body>
+</html>

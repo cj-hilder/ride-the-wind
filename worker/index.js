@@ -4,7 +4,7 @@
 // the app itself never waits on Worker code. The logic is in
 // src/lib/googleToken.js, which is tested in Node (testtoken.mjs).
 import { handleTokenRequest } from "../src/lib/googleToken.js";
-import { handleUsageRequest } from "../src/lib/usageReport.js";
+import { handleUsageRequest, handleStatsRequest } from "../src/lib/usageReport.js";
 
 export default {
   async fetch(request, env) {
@@ -20,6 +20,10 @@ export default {
       // binding in wrangler.jsonc; without it the counts are checked and
       // dropped. Only Cloudflare's country code is taken from the request.
       return handleUsageRequest(request, { db: env.USAGE_DB, country: request.cf?.country });
+    }
+    if (pathname === "/api/stats") {
+      // The public weekly totals behind /stats.html.
+      return handleStatsRequest(request, { db: env.USAGE_DB });
     }
     // Any other /api/* path is an error. It must never fall through to the
     // SPA fallback, which would answer it with index.html and a 200, and the

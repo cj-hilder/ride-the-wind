@@ -281,3 +281,58 @@ export async function handleUsageRequest(request, { db, country, now = Date.now(
   }
   return json(204);
 }
+
+/* ------------------------------------------------------------------ *
+ * Stats (public): /api/stats → the weekly totals for /stats.html
+ * ------------------------------------------------------------------ */
+
+export const STATS_MAX_WEEKS = 52;
+
+/**
+ * Group usage_weekly rows into weeks, newest first, each with its totals and
+ * its countries (most users first). Pure, for testing.
+ */
+export function summariseUsage(rows) {
+  const weeks = new Map();
+  for (const r of rows || []) {
+    let w = weeks.get(r.week);
+    if (!w) {
+      w = { week: r.week, start: weekStartMs(r.week), active: 0, forecasts: 0, ensembles: 0, countries: [] };
+      weeks.set(r.week, w);
+    }
+    w.active += r.active; w.forecasts += r.forecasts; w.ensembles += r.ensembles;
+    w.countries.push({ country: r.country, active: r.active, forecasts: r.forecasts, ensembles: r.ensembles });
+  }
+  const out = [...weeks.values()].sort((a, b) => (a.week < b.week ? 1 : -1));
+  for (const w of out) w.countries.sort((a, b) => b.active - a.active || b.forecasts - a.forecasts || (a.country < b.country ? -1 : 1));
+  return out;
+}
+
+/**
+ * The /api/stats endpoint: GET ?weeks=N (default 12, at most 52). Public: it
+ * only ever returns the anonymous weekly totals.
+ */
+export async function handleStatsRequest(request, { db, now = Date.now() } = {}) {
+  if (request.method !== "GET") return json(405, { error: "method_not_allowed" });
+  const n = Number(new URL(request.url).searchParams.get("weeks"));
+  const count = Number.isInteger(n) && n >= 1 ? Math.min(n, STATS_MAX_WEEKS) : 12;
+  // ISO week strings sort in date order, so the oldest week wanted is a
+  // plain string comparison.
+  const since = isoWeek(weekStartMs(isoWeek(now)) - (count - 1) * WEEK_MS);
+  const body = { generatedAt: now, currentWeek: isoWeek(now), weeksRequested: count, configured: !!db, weeks: [] };
+  if (db) {
+    try {
+      const { results } = await db
+        .prepare("SELECT week, country, active, forecasts, ensembles FROM usage_weekly WHERE week >= ?1")
+        .bind(since)
+        .all();
+      body.weeks = summariseUsage(results);
+    } catch {
+      // No table yet: nobody has reported. An empty list is the honest answer.
+    }
+  }
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { "content-type": "application/json", "cache-control": "public, max-age=60" },
+  });
+}
