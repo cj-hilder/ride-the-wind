@@ -1,7 +1,7 @@
 {
   "name": "Ride the Wind",
   "short_name": "Ride the Wind",
-  "description": "Know each morning whether to leave early or sleep in, based on the forecast wind along your commute.",
+  "description": "Know exactly when to leave so you arrive on time, whatever the wind.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
