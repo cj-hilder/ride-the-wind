@@ -52,17 +52,20 @@ export default function HelpPanel({ onClose }) {
       <div style={{ flex: 1, overflowY: "auto", padding: "calc(28px + env(safe-area-inset-top)) 24px 20px" }}>
         <div style={{ fontFamily: "'Fraunces',serif", fontSize: 24, fontWeight: 600, marginBottom: 16 }}>Ride the Wind</div>
         <div style={{ fontSize: 13.5, color: "rgba(255,255,255,0.6)", marginBottom: 14 }}>
-<p style={p}>
-Ride the Wind is a weather forecasting app for bike commuters. It scans the forecast to answer two questions at a glance:
+<p style={{ fontFamily: "'Fraunces',serif", fontSize: 18, fontWeight: 600, color: "#e0a45e", lineHeight: 1.35, margin: "0 0 10px" }}>
+Know exactly when to leave so you arrive on time, whatever the wind.
 </p>
-<ul style={ol}><li>How much will the wind slow down or speed up my ride?
-</li><li>Will it be wet?
+<p style={p}>
+Ride the Wind is a weather app for bike commuters. It predicts how long your ride will take from the forecast wind on your route, and tells you how early or late to leave. At a glance it answers:
+</p>
+<ul style={ol}><li>When do I need to leave?
+</li><li>How much will the wind slow me down or speed me up?
+</li><li>Will it be wet, and what should I wear?
 </li></ul>
 <p style={p}>
-It uses a physics-based model to predict the effect of the forecast wind on your ride speed. 
-Once you've recorded a few rides and tuned the settings it gives remarkably accurate predictions. 
-It uses those predictions to recommend how early or late to leave. It also alerts you to temperature, 
-rain, and other weather that could affect your choice of clothing.
+It uses a physics-based model to predict the effect of the forecast wind on your ride speed.
+Once you've recorded a few rides and tuned the settings it gives remarkably accurate predictions.
+It also alerts you to temperature, rain, and other weather that could affect your choice of clothing.
 </p><p style={p}>
 This saves you having to interpret a general weather forecast for your particular route, and gives you only the information you need to know for your ride.
 </p>
