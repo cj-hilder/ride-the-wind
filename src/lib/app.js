@@ -108,9 +108,12 @@ export function createAppController(deps = {}) {
   // Weekly active installs and successful Open-Meteo requests, sent to
   // /api/usage with no identifier (see usageReport.js). Only the real app
   // turns this on (deps.usageReporting); tests leave it off. deps.usageReporter
-  // injects one directly.
+  // injects one directly. Nothing counts until the rider has saved a route of
+  // their own: the example route is never stored, so it never counts.
   const usageReporter = deps.usageReporter ||
-    (deps.usageReporting ? createUsageReporter({ store, now }) : null);
+    (deps.usageReporting
+      ? createUsageReporter({ store, now, shouldCount: async () => (await store.listRoutes()).length > 0 })
+      : null);
 
   // ----- Open-Meteo allowance ---------------------------------------------
   // Every response's X-RateLimit headers feed a usage tally (see allowance.js);

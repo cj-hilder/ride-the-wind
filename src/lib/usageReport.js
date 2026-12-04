@@ -14,6 +14,10 @@
 //     (request.cf.country), never from the app. Nothing else about the
 //     request is kept: no IP address, no time, no per-request row.
 //
+// Who counts: only installs with at least one saved route of their own. Until
+// then (the welcome screen and the example route) nothing is counted, sent or
+// kept: not active, not forecasts. The app passes this in as shouldCount.
+//
 // What counts as a forecast fetch: one successful Open-Meteo request for one
 // forecast station. A route refresh is usually a few of these (one per
 // station); a forecast reused from the 30-minute saved copy is not counted.
@@ -71,8 +75,10 @@ const emptyEntry = () => ({ active: 0, forecasts: 0, ensembles: 0 });
  * @param {Function} [o.now] - () => epoch ms
  * @param {Function} [o.send] - async (body) => boolean (true when the server took it)
  * @param {number} [o.debounceMs] - wait after the last count before sending
+ * @param {Function} [o.shouldCount] - async () => boolean; false (no saved
+ *   route yet) means count nothing and throw away anything already pending
  */
-export function createUsageReporter({ store, now = () => Date.now(), send = defaultSend, debounceMs = 15000 }) {
+export function createUsageReporter({ store, now = () => Date.now(), send = defaultSend, debounceMs = 15000, shouldCount = async () => true }) {
   let pending = {};       // week → { active, forecasts, ensembles }
   let activeWeek = null;  // last week this install was counted as active
   let off = false;
@@ -115,10 +121,25 @@ export function createUsageReporter({ store, now = () => Date.now(), send = defa
     return true;
   }
 
+  // Not counting yet (no saved route): make sure nothing is left over either,
+  // e.g. counts saved by an older version of the app.
+  async function counting() {
+    let yes = false;
+    try { yes = !!(await shouldCount()); } catch { yes = false; }
+    if (!yes && (Object.keys(pending).length || activeWeek != null)) {
+      clearTimeout(timer);
+      pending = {};
+      activeWeek = null;
+      await save();
+      store.setSetting(USAGE_ACTIVE_WEEK_KEY, null).catch(() => {});
+    }
+    return yes;
+  }
+
   /** The app was opened (or came back to the front). */
   async function noteActive() {
     await ready;
-    if (off) return;
+    if (off || !(await counting())) return;
     if (markActive(isoWeek(now()))) await save();
     // Also sends anything left over from last time (offline, app closed early).
     prune();
@@ -128,7 +149,7 @@ export function createUsageReporter({ store, now = () => Date.now(), send = defa
   /** One successful Open-Meteo request. kind: "forecast" | "ensemble". */
   async function noteFetch(kind) {
     await ready;
-    if (off) return;
+    if (off || !(await counting())) return;
     const week = isoWeek(now());
     markActive(week);
     const e = (pending[week] ||= emptyEntry());
@@ -142,7 +163,7 @@ export function createUsageReporter({ store, now = () => Date.now(), send = defa
     if (sending) return sending;
     sending = (async () => {
       await ready;
-      if (off) return false;
+      if (off || !(await counting())) return false;
       prune();
       const weeks = Object.keys(pending).sort().slice(-MAX_ENTRIES);
       if (!weeks.length) { await save(); return true; }

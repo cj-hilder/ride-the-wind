@@ -136,6 +136,33 @@ console.log('\nreporter — sharing off:');
   ok('back on counts again', srv.bodies.length === 1);
 }
 
+console.log('\nreporter — nothing counts before the first saved route:');
+{
+  const store = fakeStore(), srv = fakeSend();
+  let hasRoute = false;
+  const r = createUsageReporter({ store, now: () => T, send: srv.send, debounceMs: 1e9, shouldCount: async () => hasRoute });
+  await r.noteActive(); await r.noteFetch('forecast'); await r.noteFetch('ensemble');
+  await r.flush();
+  ok('example-route use: nothing sent', srv.bodies.length === 0);
+  ok('…and nothing kept', !store.m.has(USAGE_ACTIVE_WEEK_KEY) || store.m.get(USAGE_ACTIVE_WEEK_KEY) == null);
+  ok('…pending empty', Object.keys(store.m.get(USAGE_PENDING_KEY) || {}).length === 0);
+  hasRoute = true;
+  await r.noteFetch('forecast');
+  await r.flush();
+  const e = srv.bodies[0]?.entries[0];
+  ok('first saved route the same week: counted active once, only later fetches', e && e.active === 1 && e.forecasts === 1 && e.ensembles === 0, JSON.stringify(e));
+
+  // Counts left by an older version on a device with no routes are discarded.
+  const old = fakeStore({ [USAGE_PENDING_KEY]: { '2026-W49': { active: 1, forecasts: 6, ensembles: 6 } }, [USAGE_ACTIVE_WEEK_KEY]: '2026-W49' });
+  const srv2 = fakeSend();
+  const r2 = createUsageReporter({ store: old, now: () => T, send: srv2.send, debounceMs: 1e9, shouldCount: async () => false });
+  await r2.flush();
+  ok('old pending counts without a route are thrown away', srv2.bodies.length === 0 && Object.keys(old.m.get(USAGE_PENDING_KEY)).length === 0 && old.m.get(USAGE_ACTIVE_WEEK_KEY) == null);
+  const r3 = createUsageReporter({ store: fakeStore(), now: () => T, send: srv2.send, debounceMs: 1e9, shouldCount: async () => { throw new Error('db'); } });
+  await r3.noteFetch('forecast'); await r3.flush();
+  ok('a failing route check counts nothing', srv2.bodies.length === 0);
+}
+
 console.log('\nreporter — debounce sends by itself:');
 {
   const store = fakeStore(), srv = fakeSend();
@@ -257,6 +284,43 @@ console.log('\nstats:');
   ok('no table yet → empty list', res.status === 200 && b.weeks.length === 0);
   res = await handleStatsRequest(get('', 'POST'), { db, now: T });
   ok('POST → 405', res.status === 405);
+}
+
+console.log('\ncontroller — the example route never counts:');
+{
+  const { createAppController } = await import('./src/lib/app.js');
+  const { MemoryBackend } = await import('./src/lib/storage.js');
+  const { parseForecast } = await import('./src/lib/windModel.js');
+  const { DOMParser } = await import('./domshim.mjs');
+  const base = Math.floor(Date.now() / 3600000) * 3600;
+  const det = async () => {
+    const t = [], ws = [], wd = [], tc = [], pr = [], pp = [];
+    for (let i = -24; i < 48; i++) { t.push(base + i * 3600); ws.push(12); wd.push(200); tc.push(11); pr.push(0); pp.push(0); }
+    return parseForecast({ hourly: { time: t, wind_speed_10m: ws, wind_direction_10m: wd, temperature_2m: tc, precipitation: pr, precipitation_probability: pp } });
+  };
+  // The real reporter and its default send, with fetch caught here.
+  const posts = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { posts.push({ url, body: JSON.parse(init.body) }); return new Response(null, { status: 204 }); };
+  try {
+    const app = createAppController({ backend: new MemoryBackend(), fetchForecastFor: det, fetchEnsembleFor: () => { throw 0; },
+      now: () => Date.now(), domParser: new DOMParser(), usageReporting: true });
+    await app.start();
+    const list = await app.listRoutesWithVerdict();
+    ok('example route shown and forecast fetched', list.length === 1 && list[0].route.isExample === true);
+    await app.usage.flush();
+    ok('no usage sent for the example route', posts.length === 0, JSON.stringify(posts));
+    ok('nothing pending', Object.keys((await app.store.getSetting(USAGE_PENDING_KEY, {})) || {}).length === 0);
+
+    let pts = ''; for (let i = 0; i <= 30; i++) pts += `<trkpt lat="${(-45.8 + i * 0.001).toFixed(5)}" lon="${(170.5 + i * 0.001).toFixed(5)}"><ele>10</ele></trkpt>`;
+    await app.createRoute(`<?xml version="1.0"?><gpx><trk><trkseg>${pts}</trkseg></trk></gpx>`, { name: 'Real', seedStillAirSec: 1500, targetArrival: '08:30', activeDays: ['MO'] });
+    await app.listRoutesWithVerdict();
+    await app.usage.flush();
+    const e = posts[0]?.body.entries[0];
+    ok('after the first saved route: sent to /api/usage, active and forecasts counted', posts.length === 1 && posts[0].url === '/api/usage' && e.active === 1 && e.forecasts > 0, JSON.stringify(posts));
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
