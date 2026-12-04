@@ -50,11 +50,15 @@ name or other identifier is sent. Open-Meteo's own
 <a href="https://open-meteo.com/en/terms">terms and privacy policy</a> apply to those requests.</p>
 
 <h2>Anonymous usage counts</h2>
-<p>To see how many people use Ride the Wind, and where, the app sends Ride the Wind's server two
-numbers: that it was used this week (sent at most once a week), and how many weather forecasts it
-fetched. Nothing is counted until you have saved at least one route of your own; using only the
-example route is never counted. Nothing else is sent: no ID of any kind, and no location, route, ride or account
-information.</p>
+<p>To see how many people use Ride the Wind, and where, the app sends Ride the Wind's server a few
+numbers:</p>
+<ul>
+  <li>before you have saved a route of your own: that the app was opened this week, sent at most once a
+    week</li>
+  <li>once you have saved a route: that the app was used this week (also at most once a week), and how
+    many weather forecasts it fetched</li>
+</ul>
+<p>Nothing else is sent: no ID of any kind, and no location, route, ride or account information.</p>
 <p>The server adds these numbers to a running total for the week and for the country the request comes
 from. Cloudflare works out the country from your connection; the app doesn't send it. The server keeps
 only those weekly totals per country. It does not store your IP address, the time of the request, or

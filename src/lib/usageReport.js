@@ -14,9 +14,13 @@
 //     (request.cf.country), never from the app. Nothing else about the
 //     request is kept: no IP address, no time, no per-request row.
 //
-// Who counts: only installs with at least one saved route of their own. Until
-// then (the welcome screen and the example route) nothing is counted, sent or
-// kept: not active, not forecasts. The app passes this in as shouldCount.
+// Who counts as a user: only installs with at least one saved route of their
+// own. The app passes this check in as shouldCount. Until it passes (the
+// welcome screen and the example route), the only thing counted is
+// "visitors": a 1, at most once per install per week (usageVisitorWeek), for
+// opening the app with no saved route. Nothing else is counted then: not
+// active, not forecasts. An install that saves its first route mid-week can
+// appear as both a visitor and a user that week.
 //
 // What counts as a forecast fetch: one successful Open-Meteo request for one
 // forecast station. A route refresh is usually a few of these (one per
@@ -28,6 +32,7 @@ export const USAGE_ENDPOINT = "/api/usage";
 export const USAGE_OFF_KEY = "usageReportingOff";
 export const USAGE_PENDING_KEY = "usagePending";
 export const USAGE_ACTIVE_WEEK_KEY = "usageActiveWeek";
+export const USAGE_VISITOR_WEEK_KEY = "usageVisitorWeek";
 
 // The server accepts weeks from this many weeks ago up to next week (a phone's
 // clock can be a little ahead). Older pending counts are dropped by the app.
@@ -67,7 +72,9 @@ export function weekStartMs(week) {
  * App side
  * ------------------------------------------------------------------ */
 
-const emptyEntry = () => ({ active: 0, forecasts: 0, ensembles: 0 });
+const COUNT_FIELDS = ["active", "visitors", "forecasts", "ensembles"];
+const emptyEntry = () => ({ active: 0, visitors: 0, forecasts: 0, ensembles: 0 });
+const hasCounts = (e) => !!e && COUNT_FIELDS.some((k) => e[k] > 0);
 
 /**
  * @param {Object} o
@@ -76,11 +83,12 @@ const emptyEntry = () => ({ active: 0, forecasts: 0, ensembles: 0 });
  * @param {Function} [o.send] - async (body) => boolean (true when the server took it)
  * @param {number} [o.debounceMs] - wait after the last count before sending
  * @param {Function} [o.shouldCount] - async () => boolean; false (no saved
- *   route yet) means count nothing and throw away anything already pending
+ *   route yet) means count only visitors, and throw away any other pending counts
  */
 export function createUsageReporter({ store, now = () => Date.now(), send = defaultSend, debounceMs = 15000, shouldCount = async () => true }) {
-  let pending = {};       // week → { active, forecasts, ensembles }
-  let activeWeek = null;  // last week this install was counted as active
+  let pending = {};       // week → { active, visitors, forecasts, ensembles }
+  let activeWeek = null;  // last week this install was counted as active (a user)
+  let visitorWeek = null; // last week it was counted as a visitor (no route yet)
   let off = false;
   let timer = null;
   let sending = null;
@@ -89,8 +97,12 @@ export function createUsageReporter({ store, now = () => Date.now(), send = defa
     try {
       off = !!(await store.getSetting(USAGE_OFF_KEY, false));
       activeWeek = await store.getSetting(USAGE_ACTIVE_WEEK_KEY, null);
+      visitorWeek = await store.getSetting(USAGE_VISITOR_WEEK_KEY, null);
       const p = await store.getSetting(USAGE_PENDING_KEY, null);
-      if (p && typeof p === "object") pending = p;
+      if (p && typeof p === "object") {
+        // Entries saved by an older version have no visitors field.
+        for (const [week, e] of Object.entries(p)) pending[week] = { ...emptyEntry(), ...e };
+      }
     } catch { /* counting must never break the app */ }
   })();
 
@@ -99,7 +111,7 @@ export function createUsageReporter({ store, now = () => Date.now(), send = defa
     for (const week of Object.keys(pending)) {
       const start = weekStartMs(week);
       const e = pending[week];
-      if (start == null || start + WEEK_MS <= oldest || !(e.active || e.forecasts || e.ensembles)) delete pending[week];
+      if (start == null || start + WEEK_MS <= oldest || !hasCounts(e)) delete pending[week];
     }
   }
   function save() {
@@ -121,14 +133,24 @@ export function createUsageReporter({ store, now = () => Date.now(), send = defa
     return true;
   }
 
-  // Not counting yet (no saved route): make sure nothing is left over either,
-  // e.g. counts saved by an older version of the app.
+  // Count this install as a visitor (no saved route) this week, once.
+  function markVisitor(week) {
+    if (visitorWeek === week) return false;
+    visitorWeek = week;
+    (pending[week] ||= emptyEntry()).visitors = 1;
+    store.setSetting(USAGE_VISITOR_WEEK_KEY, week).catch(() => {});
+    return true;
+  }
+
+  // Is this install a user yet (a saved route)? If not, make sure no user
+  // counts are left over (e.g. saved by an older version of the app); only
+  // visitor counts may wait to be sent.
   async function counting() {
     let yes = false;
     try { yes = !!(await shouldCount()); } catch { yes = false; }
-    if (!yes && (Object.keys(pending).length || activeWeek != null)) {
-      clearTimeout(timer);
-      pending = {};
+    const stray = Object.values(pending).some((e) => e.active || e.forecasts || e.ensembles);
+    if (!yes && (stray || activeWeek != null)) {
+      for (const e of Object.values(pending)) { e.active = 0; e.forecasts = 0; e.ensembles = 0; }
       activeWeek = null;
       await save();
       store.setSetting(USAGE_ACTIVE_WEEK_KEY, null).catch(() => {});
@@ -139,8 +161,10 @@ export function createUsageReporter({ store, now = () => Date.now(), send = defa
   /** The app was opened (or came back to the front). */
   async function noteActive() {
     await ready;
-    if (off || !(await counting())) return;
-    if (markActive(isoWeek(now()))) await save();
+    if (off) return;
+    const week = isoWeek(now());
+    const counted = (await counting()) ? markActive(week) : markVisitor(week);
+    if (counted) await save();
     // Also sends anything left over from last time (offline, app closed early).
     prune();
     if (Object.keys(pending).length) schedule();
@@ -163,7 +187,8 @@ export function createUsageReporter({ store, now = () => Date.now(), send = defa
     if (sending) return sending;
     sending = (async () => {
       await ready;
-      if (off || !(await counting())) return false;
+      if (off) return false;
+      await counting(); // without a saved route, leaves only visitor counts
       prune();
       const weeks = Object.keys(pending).sort().slice(-MAX_ENTRIES);
       if (!weeks.length) { await save(); return true; }
@@ -175,9 +200,7 @@ export function createUsageReporter({ store, now = () => Date.now(), send = defa
         for (const s of snap) {
           const e = pending[s.week];
           if (!e) continue;
-          e.active = Math.max(0, e.active - s.active);
-          e.forecasts = Math.max(0, e.forecasts - s.forecasts);
-          e.ensembles = Math.max(0, e.ensembles - s.ensembles);
+          for (const k of COUNT_FIELDS) e[k] = Math.max(0, (e[k] || 0) - (s[k] || 0));
         }
         await save();
       }
@@ -226,12 +249,22 @@ export const USAGE_TABLE_SQL =
   "CREATE TABLE IF NOT EXISTS usage_weekly (" +
   "week TEXT NOT NULL, country TEXT NOT NULL, " +
   "active INTEGER NOT NULL DEFAULT 0, forecasts INTEGER NOT NULL DEFAULT 0, ensembles INTEGER NOT NULL DEFAULT 0, " +
+  "visitors INTEGER NOT NULL DEFAULT 0, " +
   "PRIMARY KEY (week, country))";
+// The first live table was created before visitors existed.
+export const ADD_VISITORS_SQL = "ALTER TABLE usage_weekly ADD COLUMN visitors INTEGER NOT NULL DEFAULT 0";
+
+/** Bring the table up to date: create it, or add the visitors column. */
+export async function ensureUsageSchema(db) {
+  await db.prepare(USAGE_TABLE_SQL).run();
+  try { await db.prepare(ADD_VISITORS_SQL).run(); } catch { /* already there */ }
+}
 
 const UPSERT_SQL =
-  "INSERT INTO usage_weekly (week, country, active, forecasts, ensembles) VALUES (?1, ?2, ?3, ?4, ?5) " +
+  "INSERT INTO usage_weekly (week, country, active, visitors, forecasts, ensembles) VALUES (?1, ?2, ?3, ?4, ?5, ?6) " +
   "ON CONFLICT (week, country) DO UPDATE SET " +
-  "active = active + excluded.active, forecasts = forecasts + excluded.forecasts, ensembles = ensembles + excluded.ensembles";
+  "active = active + excluded.active, visitors = visitors + excluded.visitors, " +
+  "forecasts = forecasts + excluded.forecasts, ensembles = ensembles + excluded.ensembles";
 
 const json = (status, body) => new Response(body == null ? null : JSON.stringify(body), {
   status,
@@ -260,11 +293,12 @@ export function parseUsageBody(body, nowMs) {
     const start = weekStartMs(e.week);
     if (start == null || start < earliest || start > latest || seen.has(e.week)) return { error: "bad_week" };
     seen.add(e.week);
-    const active = e.active ?? 0, forecasts = e.forecasts ?? 0, ensembles = e.ensembles ?? 0;
-    if (!isCount(active, 1) || !isCount(forecasts, MAX_FETCHES_PER_ENTRY) || !isCount(ensembles, MAX_FETCHES_PER_ENTRY)) {
+    const active = e.active ?? 0, visitors = e.visitors ?? 0, forecasts = e.forecasts ?? 0, ensembles = e.ensembles ?? 0;
+    if (!isCount(active, 1) || !isCount(visitors, 1) ||
+        !isCount(forecasts, MAX_FETCHES_PER_ENTRY) || !isCount(ensembles, MAX_FETCHES_PER_ENTRY)) {
       return { error: "bad_count" };
     }
-    if (active || forecasts || ensembles) entries.push({ week: e.week, active, forecasts, ensembles });
+    if (active || visitors || forecasts || ensembles) entries.push({ week: e.week, active, visitors, forecasts, ensembles });
   }
   return { entries };
 }
@@ -287,15 +321,18 @@ export async function handleUsageRequest(request, { db, country, now = Date.now(
   if (parsed.error) return json(400, { error: parsed.error });
   if (!db || !parsed.entries.length) return json(204);
   const cc = normaliseCountry(country);
-  try {
+  const write = () => {
     const stmt = db.prepare(UPSERT_SQL);
-    await db.batch(parsed.entries.map((e) => stmt.bind(e.week, cc, e.active, e.forecasts, e.ensembles)));
+    return db.batch(parsed.entries.map((e) => stmt.bind(e.week, cc, e.active, e.visitors, e.forecasts, e.ensembles)));
+  };
+  try {
+    await write();
   } catch {
-    // Most likely the table doesn't exist yet: create it and try once more.
+    // Most likely the table doesn't exist yet, or predates the visitors
+    // column: bring it up to date and try once more.
     try {
-      await db.prepare(USAGE_TABLE_SQL).run();
-      const stmt = db.prepare(UPSERT_SQL);
-      await db.batch(parsed.entries.map((e) => stmt.bind(e.week, cc, e.active, e.forecasts, e.ensembles)));
+      await ensureUsageSchema(db);
+      await write();
     } catch {
       return json(503, { error: "unavailable" });
     }
@@ -318,14 +355,15 @@ export function summariseUsage(rows) {
   for (const r of rows || []) {
     let w = weeks.get(r.week);
     if (!w) {
-      w = { week: r.week, start: weekStartMs(r.week), active: 0, forecasts: 0, ensembles: 0, countries: [] };
+      w = { week: r.week, start: weekStartMs(r.week), active: 0, visitors: 0, forecasts: 0, ensembles: 0, countries: [] };
       weeks.set(r.week, w);
     }
-    w.active += r.active; w.forecasts += r.forecasts; w.ensembles += r.ensembles;
-    w.countries.push({ country: r.country, active: r.active, forecasts: r.forecasts, ensembles: r.ensembles });
+    const visitors = r.visitors || 0;
+    w.active += r.active; w.visitors += visitors; w.forecasts += r.forecasts; w.ensembles += r.ensembles;
+    w.countries.push({ country: r.country, active: r.active, visitors, forecasts: r.forecasts, ensembles: r.ensembles });
   }
   const out = [...weeks.values()].sort((a, b) => (a.week < b.week ? 1 : -1));
-  for (const w of out) w.countries.sort((a, b) => b.active - a.active || b.forecasts - a.forecasts || (a.country < b.country ? -1 : 1));
+  for (const w of out) w.countries.sort((a, b) => b.active - a.active || b.visitors - a.visitors || b.forecasts - a.forecasts || (a.country < b.country ? -1 : 1));
   return out;
 }
 
@@ -342,14 +380,16 @@ export async function handleStatsRequest(request, { db, now = Date.now() } = {})
   const since = isoWeek(weekStartMs(isoWeek(now)) - (count - 1) * WEEK_MS);
   const body = { generatedAt: now, currentWeek: isoWeek(now), weeksRequested: count, configured: !!db, weeks: [] };
   if (db) {
+    const read = async () => (await db
+      .prepare("SELECT week, country, active, visitors, forecasts, ensembles FROM usage_weekly WHERE week >= ?1")
+      .bind(since)
+      .all()).results;
     try {
-      const { results } = await db
-        .prepare("SELECT week, country, active, forecasts, ensembles FROM usage_weekly WHERE week >= ?1")
-        .bind(since)
-        .all();
-      body.weeks = summariseUsage(results);
+      body.weeks = summariseUsage(await read());
     } catch {
-      // No table yet: nobody has reported. An empty list is the honest answer.
+      // The table predates the visitors column, or doesn't exist yet: bring it
+      // up to date and read again. Still failing → an empty list.
+      try { await ensureUsageSchema(db); body.weeks = summariseUsage(await read()); } catch { /* empty */ }
     }
   }
   return new Response(JSON.stringify(body), {

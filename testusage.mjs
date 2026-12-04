@@ -3,7 +3,7 @@
 // a fake D1.
 import {
   isoWeek, weekStartMs, createUsageReporter, handleUsageRequest, parseUsageBody, normaliseCountry,
-  handleStatsRequest, summariseUsage, USAGE_PENDING_KEY, USAGE_ACTIVE_WEEK_KEY, USAGE_OFF_KEY, MAX_WEEKS_BACK,
+  handleStatsRequest, summariseUsage, USAGE_VISITOR_WEEK_KEY, USAGE_PENDING_KEY, USAGE_ACTIVE_WEEK_KEY, USAGE_OFF_KEY, MAX_WEEKS_BACK,
 } from './src/lib/usageReport.js';
 
 let pass = 0, fail = 0;
@@ -56,7 +56,7 @@ console.log('\nreporter — counting and sending:');
   const sent = await r.flush();
   ok('flush sends one batch', sent === true && srv.bodies.length === 1);
   const e = srv.bodies[0].entries;
-  ok('batch has the week and counts only', e.length === 1 && JSON.stringify(e[0]) === JSON.stringify({ week: '2026-W49', active: 1, forecasts: 2, ensembles: 1 }), JSON.stringify(e));
+  ok('batch has the week and counts only', e.length === 1 && JSON.stringify(e[0]) === JSON.stringify({ week: '2026-W49', active: 1, visitors: 0, forecasts: 2, ensembles: 1 }), JSON.stringify(e));
   ok('pending cleared after success', Object.keys(store.m.get(USAGE_PENDING_KEY)).length === 0);
   await r.flush();
   ok('nothing pending → nothing sent', srv.bodies.length === 1);
@@ -136,31 +136,55 @@ console.log('\nreporter — sharing off:');
   ok('back on counts again', srv.bodies.length === 1);
 }
 
-console.log('\nreporter — nothing counts before the first saved route:');
+console.log('\nreporter — before the first saved route, only a visitor:');
 {
   const store = fakeStore(), srv = fakeSend();
   let hasRoute = false;
   const r = createUsageReporter({ store, now: () => T, send: srv.send, debounceMs: 1e9, shouldCount: async () => hasRoute });
   await r.noteActive(); await r.noteFetch('forecast'); await r.noteFetch('ensemble');
+  await r.noteActive(); // opened again the same week
   await r.flush();
-  ok('example-route use: nothing sent', srv.bodies.length === 0);
-  ok('…and nothing kept', !store.m.has(USAGE_ACTIVE_WEEK_KEY) || store.m.get(USAGE_ACTIVE_WEEK_KEY) == null);
-  ok('…pending empty', Object.keys(store.m.get(USAGE_PENDING_KEY) || {}).length === 0);
+  const v = srv.bodies[0]?.entries;
+  ok('example-route use: one visitor, nothing else', srv.bodies.length === 1 && v.length === 1 &&
+    JSON.stringify(v[0]) === JSON.stringify({ week: '2026-W49', active: 0, visitors: 1, forecasts: 0, ensembles: 0 }), JSON.stringify(srv.bodies));
+  ok('…not a user', store.m.get(USAGE_ACTIVE_WEEK_KEY) == null);
+  ok('…visitor week remembered', store.m.get(USAGE_VISITOR_WEEK_KEY) === '2026-W49');
+  ok('…pending empty after sending', Object.keys(store.m.get(USAGE_PENDING_KEY) || {}).length === 0);
+  await r.noteActive(); await r.flush();
+  ok('…no second visitor the same week', srv.bodies.length === 1);
   hasRoute = true;
   await r.noteFetch('forecast');
   await r.flush();
-  const e = srv.bodies[0]?.entries[0];
-  ok('first saved route the same week: counted active once, only later fetches', e && e.active === 1 && e.forecasts === 1 && e.ensembles === 0, JSON.stringify(e));
+  const e = srv.bodies[1]?.entries[0];
+  ok('first saved route the same week: counted as a user once, only later fetches', e && e.active === 1 && e.visitors === 0 && e.forecasts === 1 && e.ensembles === 0, JSON.stringify(e));
+  await r.noteActive(); await r.flush();
+  ok('user opening again: no visitor, no second active', srv.bodies.length === 2);
+  // Next week with routes: a user, not a visitor.
+  const rNext = createUsageReporter({ store, now: () => T + 7 * DAY, send: srv.send, debounceMs: 1e9, shouldCount: async () => true });
+  await rNext.noteActive(); await rNext.flush();
+  const n = srv.bodies[2]?.entries[0];
+  ok('next week with a route: user only', n && n.week === '2026-W50' && n.active === 1 && n.visitors === 0, JSON.stringify(n));
+  // A visitor each week while there's still no route.
+  const sNone = fakeStore(), srvNone = fakeSend();
+  let tNone = T;
+  const rNone = createUsageReporter({ store: sNone, now: () => tNone, send: srvNone.send, debounceMs: 1e9, shouldCount: async () => false });
+  await rNone.noteActive(); tNone += 7 * DAY; await rNone.noteActive(); await rNone.flush();
+  ok('no route for two weeks: a visitor in each', srvNone.bodies[0].entries.length === 2 && srvNone.bodies[0].entries.every((x) => x.visitors === 1 && !x.active));
+  // Pending saved by the previous version (no visitors field) still loads.
+  const sLegacy = fakeStore({ [USAGE_PENDING_KEY]: { '2026-W49': { active: 1, forecasts: 2, ensembles: 1 } } }), srvLegacy = fakeSend();
+  const rLegacy = createUsageReporter({ store: sLegacy, now: () => T, send: srvLegacy.send, debounceMs: 1e9 });
+  await rLegacy.flush();
+  ok('old pending entry sent with visitors 0', srvLegacy.bodies[0]?.entries[0].visitors === 0 && srvLegacy.bodies[0].entries[0].forecasts === 2);
 
   // Counts left by an older version on a device with no routes are discarded.
   const old = fakeStore({ [USAGE_PENDING_KEY]: { '2026-W49': { active: 1, forecasts: 6, ensembles: 6 } }, [USAGE_ACTIVE_WEEK_KEY]: '2026-W49' });
   const srv2 = fakeSend();
   const r2 = createUsageReporter({ store: old, now: () => T, send: srv2.send, debounceMs: 1e9, shouldCount: async () => false });
   await r2.flush();
-  ok('old pending counts without a route are thrown away', srv2.bodies.length === 0 && Object.keys(old.m.get(USAGE_PENDING_KEY)).length === 0 && old.m.get(USAGE_ACTIVE_WEEK_KEY) == null);
+  ok('old user counts without a route are thrown away', srv2.bodies.length === 0 && Object.keys(old.m.get(USAGE_PENDING_KEY)).length === 0 && old.m.get(USAGE_ACTIVE_WEEK_KEY) == null);
   const r3 = createUsageReporter({ store: fakeStore(), now: () => T, send: srv2.send, debounceMs: 1e9, shouldCount: async () => { throw new Error('db'); } });
   await r3.noteFetch('forecast'); await r3.flush();
-  ok('a failing route check counts nothing', srv2.bodies.length === 0);
+  ok('a failing route check counts no fetches', srv2.bodies.length === 0);
 }
 
 console.log('\nreporter — debounce sends by itself:');
@@ -173,23 +197,32 @@ console.log('\nreporter — debounce sends by itself:');
 }
 
 // ---- server ----
-function fakeD1({ failFirst = false } = {}) {
+// A fake D1 with a schema: 'none' (no table), 'old' (the first live table,
+// without visitors) or 'current'.
+function fakeD1({ schema = 'current' } = {}) {
   const rows = new Map();
-  let created = !failFirst;
   const db = {
-    rows, ran: [],
+    rows, ran: [], schema,
     prepare(sql) {
       return {
         bind: (...args) => ({ sql, args }),
-        run: async () => { db.ran.push(sql); if (/CREATE TABLE/.test(sql)) created = true; },
+        run: async () => {
+          db.ran.push(sql);
+          if (/CREATE TABLE/.test(sql) && db.schema === 'none') db.schema = 'current';
+          else if (/ADD COLUMN visitors/.test(sql)) {
+            if (db.schema !== 'old') throw new Error('duplicate column name: visitors');
+            db.schema = 'current';
+          }
+        },
       };
     },
     async batch(stmts) {
-      if (!created) throw new Error('no such table: usage_weekly');
-      for (const { args: [week, cc, a, f, e] } of stmts) {
+      if (db.schema === 'none') throw new Error('no such table: usage_weekly');
+      if (db.schema === 'old') throw new Error('table usage_weekly has no column named visitors');
+      for (const { args: [week, cc, a, v, f, e] } of stmts) {
         const k = week + '|' + cc;
-        const r = rows.get(k) || { active: 0, forecasts: 0, ensembles: 0 };
-        rows.set(k, { active: r.active + a, forecasts: r.forecasts + f, ensembles: r.ensembles + e });
+        const r = rows.get(k) || { active: 0, visitors: 0, forecasts: 0, ensembles: 0 };
+        rows.set(k, { active: r.active + a, visitors: r.visitors + v, forecasts: r.forecasts + f, ensembles: r.ensembles + e });
       }
     },
   };
@@ -199,7 +232,8 @@ const post = (body, method = 'POST') => new Request('https://ridethewind.nz/api/
   method, headers: { 'content-type': 'application/json' },
   body: method === 'GET' ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
 });
-const good = { entries: [{ week: '2026-W49', active: 1, forecasts: 4, ensembles: 2 }] };
+const good = { entries: [{ week: '2026-W49', active: 1, forecasts: 4, ensembles: 2 }] }; // as the previous app version sends it
+const visitor = { entries: [{ week: '2026-W49', active: 0, visitors: 1, forecasts: 0, ensembles: 0 }] };
 
 console.log('\nhandleUsageRequest:');
 {
@@ -208,13 +242,19 @@ console.log('\nhandleUsageRequest:');
   ok('204 on a good batch', res.status === 204);
   await handleUsageRequest(post(good), { db, country: 'NZ', now: T });
   await handleUsageRequest(post(good), { db, country: 'AU', now: T });
-  ok('adds up per week and country', JSON.stringify(db.rows.get('2026-W49|NZ')) === JSON.stringify({ active: 2, forecasts: 8, ensembles: 4 }));
+  ok('adds up per week and country', JSON.stringify(db.rows.get('2026-W49|NZ')) === JSON.stringify({ active: 2, visitors: 0, forecasts: 8, ensembles: 4 }));
+  await handleUsageRequest(post(visitor), { db, country: 'NZ', now: T });
+  ok('a visitor adds to visitors only', JSON.stringify(db.rows.get('2026-W49|NZ')) === JSON.stringify({ active: 2, visitors: 1, forecasts: 8, ensembles: 4 }));
   ok('separate row per country', db.rows.get('2026-W49|AU')?.active === 1);
   await handleUsageRequest(post(good), { db, country: undefined, now: T });
   ok('missing country → XX', db.rows.get('2026-W49|XX')?.active === 1);
-  ok('only week+country+counts kept', db.rows.size === 3 && Object.keys(db.rows.get('2026-W49|NZ')).length === 3);
+  ok('only week+country+counts kept', db.rows.size === 3 && Object.keys(db.rows.get('2026-W49|NZ')).length === 4);
 
-  const fresh = fakeD1({ failFirst: true });
+  const old = fakeD1({ schema: 'old' });
+  res = await handleUsageRequest(post(visitor), { db: old, country: 'NZ', now: T });
+  ok('first live table (no visitors column) is upgraded, then added to', res.status === 204 && old.schema === 'current' && old.rows.get('2026-W49|NZ')?.visitors === 1);
+
+  const fresh = fakeD1({ schema: 'none' });
   res = await handleUsageRequest(post(good), { db: fresh, country: 'NZ', now: T });
   ok('creates the table if missing, then adds', res.status === 204 && fresh.ran.some((s) => /CREATE TABLE/.test(s)) && fresh.rows.get('2026-W49|NZ')?.forecasts === 4);
 
@@ -238,6 +278,7 @@ console.log('\nparseUsageBody — refuses junk:');
   bad({ entries: [{ week: '2026-W20', active: 1 }] }, 'week too old');
   bad({ entries: [{ week: '2026-W52', active: 1 }] }, 'week too far ahead');
   bad({ entries: [{ week: '2026-W49', active: 2 }] }, 'active above 1');
+  bad({ entries: [{ week: '2026-W49', visitors: 2 }] }, 'visitors above 1');
   bad({ entries: [{ week: '2026-W49', forecasts: -1 }] }, 'negative count');
   bad({ entries: [{ week: '2026-W49', forecasts: 1.5 }] }, 'fractional count');
   bad({ entries: [{ week: '2026-W49', forecasts: 5000 }] }, 'count over ceiling');
@@ -254,11 +295,12 @@ console.log('\nstats:');
   const rows = [
     { week: '2026-W48', country: 'NZ', active: 5, forecasts: 40, ensembles: 30 },
     { week: '2026-W49', country: 'AU', active: 2, forecasts: 9, ensembles: 6 },
-    { week: '2026-W49', country: 'NZ', active: 7, forecasts: 50, ensembles: 41 },
+    { week: '2026-W49', country: 'NZ', active: 7, visitors: 3, forecasts: 50, ensembles: 41 },
   ];
   const s = summariseUsage(rows);
   ok('newest week first', s[0].week === '2026-W49' && s[1].week === '2026-W48');
   ok('week totals add up', s[0].active === 9 && s[0].forecasts === 59 && s[0].ensembles === 47);
+  ok('visitors add up; missing visitors read as 0', s[0].visitors === 3 && s[1].visitors === 0 && s[0].countries[1].visitors === 0);
   ok('countries by users', s[0].countries[0].country === 'NZ' && s[0].countries[1].country === 'AU');
   ok('week start included', s[0].start === Date.UTC(2026, 10, 30));
 
@@ -279,6 +321,14 @@ console.log('\nstats:');
   res = await handleStatsRequest(get(), { db: undefined, now: T });
   b = await res.json();
   ok('no database → empty, not configured', b.weeks.length === 0 && b.configured === false);
+  // An old table: the first read fails on the visitors column, the upgrade runs, the second read works.
+  let upgraded = false;
+  const oldDb = { prepare: (sql) => ({
+    run: async () => { if (/ADD COLUMN visitors/.test(sql)) upgraded = true; },
+    bind: () => ({ all: async () => { if (!upgraded) throw new Error('no such column: visitors'); return { results: rows }; } }),
+  }) };
+  b = await (await handleStatsRequest(get(), { db: oldDb, now: T })).json();
+  ok('stats upgrade an old table and still answer', upgraded && b.weeks.length === 2);
   const broken = { prepare: () => ({ bind: () => ({ all: async () => { throw new Error('no such table'); } }) }) };
   b = await (await handleStatsRequest(get(), { db: broken, now: T })).json();
   ok('no table yet → empty list', res.status === 200 && b.weeks.length === 0);
@@ -309,15 +359,16 @@ console.log('\ncontroller — the example route never counts:');
     const list = await app.listRoutesWithVerdict();
     ok('example route shown and forecast fetched', list.length === 1 && list[0].route.isExample === true);
     await app.usage.flush();
-    ok('no usage sent for the example route', posts.length === 0, JSON.stringify(posts));
+    const v = posts[0]?.body.entries[0];
+    ok('example route: only a visitor sent', posts.length === 1 && v.visitors === 1 && v.active === 0 && v.forecasts === 0 && v.ensembles === 0, JSON.stringify(posts));
     ok('nothing pending', Object.keys((await app.store.getSetting(USAGE_PENDING_KEY, {})) || {}).length === 0);
 
     let pts = ''; for (let i = 0; i <= 30; i++) pts += `<trkpt lat="${(-45.8 + i * 0.001).toFixed(5)}" lon="${(170.5 + i * 0.001).toFixed(5)}"><ele>10</ele></trkpt>`;
     await app.createRoute(`<?xml version="1.0"?><gpx><trk><trkseg>${pts}</trkseg></trk></gpx>`, { name: 'Real', seedStillAirSec: 1500, targetArrival: '08:30', activeDays: ['MO'] });
     await app.listRoutesWithVerdict();
     await app.usage.flush();
-    const e = posts[0]?.body.entries[0];
-    ok('after the first saved route: sent to /api/usage, active and forecasts counted', posts.length === 1 && posts[0].url === '/api/usage' && e.active === 1 && e.forecasts > 0, JSON.stringify(posts));
+    const e = posts[1]?.body.entries[0];
+    ok('after the first saved route: sent to /api/usage as a user with forecasts', posts.length === 2 && posts[1].url === '/api/usage' && e.active === 1 && e.visitors === 0 && e.forecasts > 0, JSON.stringify(posts));
   } finally {
     globalThis.fetch = realFetch;
   }

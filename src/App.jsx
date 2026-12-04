@@ -1708,7 +1708,7 @@ function SettingsPanel({ units, onChange, cruiseSpeedKmh, onChangeCruiseSpeed, c
             <span style={{ fontSize: 13.5, color: "rgba(255,255,255,0.8)", fontWeight: 600 }}>Share anonymous usage counts</span>
           </label>
           <div style={{ fontSize: 12.5, color: "rgba(255,255,255,0.55)", marginTop: 8, lineHeight: 1.5 }}>
-            Helps show how many people use Ride the Wind. Once you've saved a route, the app sends two numbers: that it was used this week, and how many forecasts it fetched. They're kept only as weekly totals per country. No ID, location, route or other personal data is sent or stored. <a href="/privacy.html" target="_blank" rel="noopener" style={{ color: "rgba(255,255,255,0.75)" }}>Privacy policy</a>
+            Helps show how many people use Ride the Wind. Once a week the app says it was opened, and, once you've saved a route, how many forecasts it fetched. They're kept only as weekly totals per country. No ID, location, route or other personal data is sent or stored. <a href="/privacy.html" target="_blank" rel="noopener" style={{ color: "rgba(255,255,255,0.75)" }}>Privacy policy</a>
           </div>
         </>)}
       </div>

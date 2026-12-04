@@ -27,7 +27,7 @@
   a { color: inherit; }
   .num { font-variant-numeric: tabular-nums; }
 
-  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
   .tile { background: var(--panel); border: 1px solid var(--rule); border-radius: 12px; padding: 12px 14px; min-width: 0; }
   .tile .label { color: var(--muted); font-size: 0.8rem; }
   .tile .value { font-size: 1.7rem; font-weight: 650; line-height: 1.2; margin-top: 2px; }
@@ -35,7 +35,7 @@
 
   .bar-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin: 32px 0 10px; }
   .bar-head h2 { margin: 0; }
-  .seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 999px; padding: 2px; background: var(--panel); }
+  .seg { display: inline-flex; flex-wrap: wrap; max-width: 100%; border: 1px solid var(--rule); border-radius: 999px; padding: 2px; background: var(--panel); }
   .seg button { border: 0; background: none; color: var(--muted); font: inherit; font-size: 0.85rem; padding: 4px 12px; border-radius: 999px; cursor: pointer; }
   .seg button[aria-pressed="true"] { background: var(--accent); color: #1a1f3a; font-weight: 600; }
 
@@ -61,9 +61,9 @@
   .notes p { margin: 0 0 8px; }
 
   @media (max-width: 480px) {
+    .tiles { grid-template-columns: repeat(2, 1fr); }
     .tile .value { font-size: 1.35rem; }
     .hide-sm { display: none; }
-    .share { width: 36px; }
     .tile { padding: 10px 12px; }
   }
 </style>
@@ -77,8 +77,10 @@
 
 <div class="notes">
   <p><strong>Users</strong> are installs of the app, with at least one saved route, that were opened in
-  that week. Nothing is counted while someone only has the example route. Someone using two
-  devices counts twice; someone who clears the app's data counts again.</p>
+  that week. Someone using two devices counts twice; someone who clears the app's data counts again.</p>
+  <p><strong>Visitors</strong> are installs that opened the app that week without having saved a route
+  yet, usually people looking at the example route. Their forecast fetches aren't counted. Someone who
+  saves their first route partway through a week can appear as both a visitor and a user that week.</p>
   <p><strong>Forecasts</strong> are successful forecast requests to Open-Meteo, one per forecast station
   (a route usually has a few). A forecast reused from the app's 30-minute saved copy isn't counted.
   <strong>Ensembles</strong> are the separate ensemble-forecast requests, counted the same way.</p>
@@ -145,7 +147,7 @@
   }
 
   function delta(now, prev) {
-    if (!prev) return "&nbsp;";
+    if (prev == null) return "&nbsp;"; // no earlier week in range (0 is a real value)
     const d = now - prev;
     if (d === 0) return "same as last week";
     return (d > 0 ? "+" : "−") + fmt.format(Math.abs(d)) + " on last week";
@@ -156,7 +158,7 @@
     const updated = new Date(data.generatedAt).toLocaleString("en-NZ", { dateStyle: "medium", timeStyle: "short" });
     $("meta").textContent = "Anonymous weekly totals · updated " + updated;
 
-    const total = weeks.reduce((a, w) => a + w.active + w.forecasts, 0);
+    const total = weeks.reduce((a, w) => a + w.active + (w.visitors || 0) + w.forecasts, 0);
     if (!total) {
       $("content").innerHTML = '<div class="empty">No usage counts yet' +
         (data.configured ? "." : " — the counts database isn’t connected here.") + "</div>";
@@ -166,13 +168,14 @@
     const cur = weeks[weeks.length - 1], prev = weeks[weeks.length - 2];
     const tiles = [
       ["Users", cur.active, prev && prev.active],
+      ["Visitors", cur.visitors || 0, prev && (prev.visitors || 0)],
       ["Forecasts", cur.forecasts, prev && prev.forecasts],
       ["Countries", cur.countries.length, prev && prev.countries.length],
     ].map(([label, v, p]) => `<div class="tile"><div class="label">${label}</div>
       <div class="value num">${fmt.format(v)}</div><div class="delta">${delta(v, p)}</div></div>`).join("");
 
     const ranges = [12, 26, 52].map((r) => `<button type="button" data-range="${r}" aria-pressed="${r === state.range}">${r} wk</button>`).join("");
-    const metrics = [["active", "Users"], ["forecasts", "Forecasts"]].map(([k, l]) =>
+    const metrics = [["active", "Users"], ["visitors", "Visitors"], ["forecasts", "Forecasts"]].map(([k, l]) =>
       `<button type="button" data-metric="${k}" aria-pressed="${k === state.metric}">${l}</button>`).join("");
 
     $("content").innerHTML = `
@@ -183,13 +186,13 @@
       </div>
       ${chart()}
       <table>
-        <thead><tr><th>Week</th><th>Users</th><th>Forecasts</th><th class="hide-sm">Ensembles</th><th>Countries</th></tr></thead>
+        <thead><tr><th>Week</th><th>Users</th><th>Visitors</th><th>Forecasts</th><th class="hide-sm">Ensembles</th><th class="hide-sm">Countries</th></tr></thead>
         <tbody>${weeks.map((w, i) => i).reverse().map((i) => {
           const w = weeks[i];
           return `<tr class="week${i === state.selected ? " sel" : ""}" data-i="${i}">
             <td>${esc(shortLabel(w))}${i === weeks.length - 1 ? ' <span class="partial">so far</span>' : ""}</td>
-            <td class="num">${fmt.format(w.active)}</td><td class="num">${fmt.format(w.forecasts)}</td>
-            <td class="num hide-sm">${fmt.format(w.ensembles)}</td><td class="num">${w.countries.length}</td></tr>`;
+            <td class="num">${fmt.format(w.active)}</td><td class="num">${fmt.format(w.visitors || 0)}</td><td class="num">${fmt.format(w.forecasts)}</td>
+            <td class="num hide-sm">${fmt.format(w.ensembles)}</td><td class="num hide-sm">${w.countries.length}</td></tr>`;
         }).join("")}</tbody>
       </table>
       ${countries()}`;
@@ -199,7 +202,7 @@
     const { weeks, metric } = state;
     // Drawn at the real width (no stretching), so text keeps its shape.
     const W = Math.max(280, Math.round($("content").clientWidth) || 700), H = 190, top = 12, bottom = 22, left = 34, right = 4;
-    const max = Math.max(1, ...weeks.map((w) => w[metric]));
+    const max = Math.max(1, ...weeks.map((w) => w[metric] || 0));
     // A round axis top: 1, 2, 5 × 10^n.
     const mag = Math.pow(10, Math.floor(Math.log10(max)));
     const axisMax = [1, 2, 5, 10].map((m) => m * mag).find((v) => v >= max);
@@ -207,14 +210,15 @@
     const slot = plotW / weeks.length, bw = Math.max(2, slot * 0.68);
     const y = (v) => top + plotH - (v / axisMax) * plotH;
     const every = Math.ceil(weeks.length / Math.max(3, Math.floor(plotW / 70)));
-    let s = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${metric === "active" ? "Users" : "Forecasts"} per week">`;
+    let s = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${({ active: "Users", visitors: "Visitors", forecasts: "Forecasts" })[metric]} per week">`;
     for (const f of [0, 0.5, 1]) {
       const v = axisMax * f;
+      if (!Number.isInteger(v)) continue; // counts: no "0.5" gridline
       s += `<line class="grid" x1="${left}" x2="${W - right}" y1="${y(v)}" y2="${y(v)}" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
       s += `<text x="${left - 6}" y="${y(v) + 4}" text-anchor="end">${fmt.format(v)}</text>`;
     }
     weeks.forEach((w, i) => {
-      const x = left + i * slot + (slot - bw) / 2, v = w[metric];
+      const x = left + i * slot + (slot - bw) / 2, v = w[metric] || 0;
       const h = Math.max(v ? 2 : 0, y(0) - y(v));
       s += `<rect class="bar${i === state.selected ? " sel" : ""}" data-i="${i}" x="${x}" y="${y(0) - h}" width="${bw}" height="${h}" rx="2"><title>${esc(weekLabel(w))}: ${fmt.format(v)}</title></rect>`;
       // Labels counted back from the newest week, which always has one; it is
@@ -231,9 +235,10 @@
     const head = `<h2>Countries · ${esc(weekLabel(w))}${state.selected === state.weeks.length - 1 ? " (so far)" : ""}</h2>`;
     if (!w.countries.length) return head + '<div class="empty">No usage that week.</div>';
     const top = Math.max(1, ...w.countries.map((c) => c.active));
-    return head + `<table><thead><tr><th>Country</th><th>Users</th><th>Forecasts</th><th class="hide-sm">Ensembles</th></tr></thead><tbody>` +
+    return head + `<table><thead><tr><th>Country</th><th>Users</th><th>Visitors</th><th>Forecasts</th><th class="hide-sm">Ensembles</th></tr></thead><tbody>` +
       w.countries.map((c) => `<tr><td>${flag(c.country)}${esc(countryName(c.country))}</td>
-        <td class="num">${fmt.format(c.active)}<span class="share"><i style="width:${(c.active / top) * 100}%"></i></span></td>
+        <td class="num">${fmt.format(c.active)}<span class="share hide-sm"><i style="width:${(c.active / top) * 100}%"></i></span></td>
+        <td class="num">${fmt.format(c.visitors || 0)}</td>
         <td class="num">${fmt.format(c.forecasts)}</td><td class="num hide-sm">${fmt.format(c.ensembles)}</td></tr>`).join("") +
       "</tbody></table>";
   }
